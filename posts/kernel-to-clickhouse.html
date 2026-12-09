@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>From the kernel to ClickHouse in one afternoon — Oroghene Emudainohwo</title>
-  <meta name="description" content="I asked an AI coding agent for project ideas using Kafka, Redis, Postgres, ClickHouse, Grafana, eBPF and DPDK. An hour later I had 14 repos and three working systems, all tested on a real Linux kernel.">
+  <meta name="description" content="I asked an AI coding agent for project ideas using Kafka, Redis, Postgres, ClickHouse, Grafana, eBPF and DPDK. An hour later I had 14 repos and three working systems, all tested on a real Linux kernel. By evening they ran on my Mac and I controlled them from a Convex web app.">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <script src="../site/theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -28,7 +28,7 @@
       <div class="body">
         <p>I wanted a list of side projects that would make me use, together, the tools I keep reading about: Kafka, Redis, PostgreSQL, Grafana, ClickHouse, eBPF and DPDK. So I opened Claude Code in my terminal and asked for one.</p>
 
-        <p>About an hour later I had fourteen private GitHub repos. Three of them hold real, working systems, and every one of those three has CI that loads its packet-processing code into a real Linux kernel and pushes traffic through it. This post covers what got built, what broke, and what I learned about using an agent for systems work.</p>
+        <p>About an hour later I had fourteen private GitHub repos. Three of them hold real, working systems, and every one of those three has CI that loads its packet-processing code into a real Linux kernel and pushes traffic through it. By the evening all three were running on my Mac, and I was driving them from a live web app built on Convex. This post covers what got built, what broke, and what I learned about using an agent for systems work.</p>
 
         <h2>The list</h2>
         <p>The ideas ranged from data plumbing to kernel networking:</p>
@@ -111,16 +111,57 @@ if (v) {
         </table>
         <p>XDP halves the kernel path's median latency even in generic mode. DPDK looks worse than it really is here, because running it on a veth through <code>af_packet</code> brings the kernel back into the path you were trying to skip. The real comparison needs two machines and a NIC bound to <code>vfio-pci</code>, and that's next on my list. The README covers that setup and the caveat that DPDK busy-polls a core at 100% even when idle. Reporting pps per core is fairer than raw pps.</p>
 
+        <h2>Part two: running it for real</h2>
+        <p>CI proved the kernel code worked. It didn't prove the whole pipeline did: Kafka to ClickHouse to Grafana had never run. So I installed Docker Desktop and asked for the flow monitor to come up.</p>
+        <p>Docker Desktop on a Mac runs containers inside a small Linux VM. Here it was LinuxKit with kernel 7.0.14. A container started with <code>network_mode: host</code> and <code>privileged</code> gets that VM's network and enough privileges to load BPF. The VM's <code>eth0</code> carries every container's internet traffic, and XDP attaches to it in generic mode. So the flow monitor came up watching the VM's own traffic, image pulls included. The whole pipeline worked on the first <code>docker compose up</code>, apart from a missing CA bundle in one image.</p>
+        <p>The DDoS shield taught me something about where it was running. The VM's <code>eth0</code> also carries Docker's own gateway traffic, so the per-source rate limiter promptly throttled image pulls. The fix was an allow rule for the VM's network, <code>192.168.65.0/24</code>. Its seed comment says to delete it on a real host.</p>
+
+        <h3>A web app to drive it</h3>
+        <p>Grafana is good for watching, but I wanted to <em>control</em> things: pause the agent, add a block rule, launch a benchmark. So I asked for a web app on <a href="https://convex.dev" target="_blank" rel="noopener">Convex</a>, and got one console with a page per system.</p>
+        <p>Convex runs in the cloud and can't reach <code>localhost</code>. The answer is a small <strong>bridge</strong>: a Node process on my machine that sits between Convex and the stacks' local HTTP APIs. The browser only ever talks to Convex. Convex handles two kinds of change differently:</p>
+        <ul>
+          <li><strong>Desired state</strong> is for settings that should stay put: the agent's export interval, the shield's pps limit. The browser writes it to a Convex table. The bridge subscribes to that table and keeps the stack matching it, even across restarts. It's the same pattern as the shield's Postgres → BPF map sync, one level up.</li>
+          <li><strong>Commands</strong> are for one-off actions: add a rule, send pings, run a benchmark. Each is a row that moves from <code>queued</code> to <code>running</code> to <code>done</code>. The bridge appends its output to the row once a second, so the browser shows the log live.</li>
+        </ul>
+        <p>Both directions are subscriptions, so there's no polling against Convex. To keep usage low, the bridge pushes dashboard snapshots every 5 seconds while a console tab is open, and every 60 seconds otherwise. Clicking "block 1.1.1.1" and then "Send" in the browser travels Convex → bridge → REST API → Postgres → Redis → agent → kernel map. The pings came back with 100% loss a few seconds after the click.</p>
+        <figure>
+          <img src="img/netlab-shield.jpg" alt="The DDoS shield page: packets per second by verdict, shield settings, a rules table with a block rule for 1.1.1.1, and a traffic generator showing 200 pings sent and 0 received." loading="lazy">
+          <figcaption>The shield page right after blocking 1.1.1.1 from the browser: 200 pings sent, 0 received.</figcaption>
+        </figure>
+
+        <h3>Benchmarks from a browser</h3>
+        <p>The benchmark got a privileged <em>runner</em> container with its own network namespace, so it never touches the host's interfaces. It runs the same script as CI on request. Launching a run from the console and pushing each implementation as fast as it would go gave this, inside Docker Desktop's VM on an Apple Silicon laptop:</p>
+        <table>
+          <thead><tr><th>impl</th><th>offered</th><th>replies</th><th>loss</th><th>p50 RTT</th><th>p99 RTT</th></tr></thead>
+          <tbody>
+            <tr><td>kernel</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>57.5µs</td><td>294.5µs</td></tr>
+            <tr><td>XDP (generic)</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>31.5µs</td><td>55.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>25.5µs</td><td>129.5µs</td></tr>
+            <tr><td>kernel</td><td>max</td><td>432k pps</td><td>17.8%</td><td>16.5ms</td><td>35.2ms</td></tr>
+            <tr><td>XDP (generic)</td><td>max</td><td>391k pps</td><td>0%</td><td>46.5µs</td><td>217.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>max</td><td>400k pps</td><td>0.015%</td><td>50.5µs</td><td>266.5µs</td></tr>
+          </tbody>
+        </table>
+        <p>At full speed the three reply at roughly the same rate, because the load generator on the other end of the veth is the real ceiling. What happens to latency is very different. The kernel path's queues fill up: median RTT jumps from 58µs to <strong>16.5ms</strong> and almost a fifth of packets are lost. XDP and DPDK stay around 50µs with essentially no loss. The usual caveats apply, now with a VM on top: a veth inside a laptop VM says something about the software path, not about NICs.</p>
+        <figure>
+          <img src="img/netlab-bench.jpg" alt="The benchmark page: a launch form, a live run log, and bar charts comparing reply rate, median RTT, p99 RTT and loss for kernel, XDP and DPDK at four offered rates." loading="lazy">
+          <figcaption>A run launched from the browser, with its log streamed back through Convex.</figcaption>
+        </figure>
+
+        <h3>The disk filled up</h3>
+        <p>Halfway through, my laptop got down to 192 MB free. Docker image builds, an npm cache I had never cleaned (8 GB) and Go's build cache had quietly filled it, and Docker Desktop crashed mid-build. Clearing the caches and Docker's build cache got back about 15 GB, and all the ClickHouse data survived the crash. It's an unglamorous lesson, but container builds with clang and DPDK are heavy. Check <code>df -h</code> before you start, not after Docker dies.</p>
+
         <h2>What I took away</h2>
         <ul>
           <li><strong>Agents are great at plumbing.</strong> Docker Compose files, ClickHouse Kafka-engine schemas, Grafana provisioning and Makefiles used to eat whole evenings. Handing that off left me free to read the interesting parts: the verifier-friendly parsing, the token bucket, the reconcile loop.</li>
           <li><strong>Make claims checkable.</strong> The best decision was to make the kernel verifier and real packets part of CI. Without that, three repos of eBPF code written on a Mac would just be a plausible-looking pile of text.</li>
           <li><strong>Read the evidence, not the badge.</strong> The 971% bug sat behind a green check.</li>
-          <li><strong>Be honest about what's untested.</strong> The Compose stacks (Kafka → ClickHouse → Grafana) haven't run end to end yet, since I had no Docker that day. They're the first thing I'll check on a Linux VM.</li>
+          <li><strong>Be honest about what's untested, then go test it.</strong> In the morning, the Compose stacks (Kafka → ClickHouse → Grafana) had never run end to end. By the evening they had, and running them for real turned up bugs CI never would: the rate limiter throttling Docker's own gateway, a missing CA bundle, and a ping flag that kept sending past its count.</li>
+          <li><strong>Desired state beats imperative calls.</strong> The same reconcile pattern showed up twice: Postgres to BPF maps, and Convex to the local stacks. In both cases a missed message or a restart costs nothing, because the next sync fixes it.</li>
         </ul>
 
         <h2>Next</h2>
-        <p>None of this is in Rust yet. Everything userspace is Go or C, and the BPF programs are C. The plan is to port the flow monitor to <a href="https://aya-rs.dev" target="_blank" rel="noopener">Aya</a> so the kernel side and the userspace side are both in Rust. The existing CI makes it easy to check that the port behaves the same. After that: run the benchmark on real NICs and add AF_XDP as a fourth contestant.</p>
+        <p>None of this is in Rust yet. Everything userspace is Go or C, and the BPF programs are C. The plan is to port the flow monitor to <a href="https://aya-rs.dev" target="_blank" rel="noopener">Aya</a> so the kernel side and the userspace side are both in Rust. The existing CI makes it easy to check that the port behaves the same. After that: run the benchmark on real NICs, add AF_XDP as a fourth contestant, and give the console the remaining eleven projects as they get built.</p>
         <p>If you're building something similar, or you have opinions about token buckets in BPF, <a href="mailto:oemudainohwo@gmail.com">I'd love to hear from you</a>.</p>
       </div>
     </article>
