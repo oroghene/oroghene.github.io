@@ -89,6 +89,14 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .article .body a { color: var(--pass); text-decoration: underline; text-underline-offset: 3px; }
 .article .body pre { overflow-x: auto; padding: 18px 20px; border: 1px solid var(--line); border-radius: 6px; font-size: .88rem; line-height: 1.55; }
 .article .body img { max-width: 100%; height: auto; }
+.article .body figure { margin: 1.8em 0; }
+.article .body figure img { display: block; border: 1px solid var(--line); border-radius: 6px; }
+.article .body figcaption { margin-top: .5em; color: var(--soft); font-size: .92rem; }
+.article .body h3 { margin: 1.8em 0 .4em; font-size: 1.15rem; font-weight: 700; }
+.article .body code { font-size: .92em; }
+.article .body table { width: 100%; border-collapse: collapse; margin: 1.4em 0; font-size: .95rem; }
+.article .body th, .article .body td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+.article .body th { color: var(--soft); font-weight: 700; }
 
 @media (max-width: 760px) {
   .hero { padding-left: 15vw; }
