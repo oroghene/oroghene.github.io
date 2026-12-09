@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>From the kernel to ClickHouse in one afternoon — Oroghene Emudainohwo</title>
+  <meta name="description" content="I asked an AI coding agent for project ideas using Kafka, Redis, Postgres, ClickHouse, Grafana, eBPF and DPDK. An hour later I had 14 repos and three working systems, all tested on a real Linux kernel.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>From the kernel to ClickHouse in one afternoon</h1>
+      <time datetime="2026-12-09">Dec 9, 2026</time>
+      <div class="body">
+        <p>I wanted a list of side projects that would make me use, together, the tools I keep reading about: Kafka, Redis, PostgreSQL, Grafana, ClickHouse, eBPF and DPDK. So I opened Claude Code in my terminal and asked for one.</p>
+
+        <p>About an hour later I had fourteen private GitHub repos. Three of them hold real, working systems, and every one of those three has CI that loads its packet-processing code into a real Linux kernel and pushes traffic through it. This post covers what got built, what broke, and what I learned about using an agent for systems work.</p>
+
+        <h2>The list</h2>
+        <p>The ideas ranged from data plumbing to kernel networking:</p>
+        <ul>
+          <li><strong>Observability and networking:</strong> an XDP flow monitor, a Postgres query profiler built on eBPF uprobes, a Redis hot-key detector, a small Datadog, a DDoS mitigation box, line-rate packet capture with DPDK, and a kernel vs. XDP vs. DPDK benchmark.</li>
+          <li><strong>Data engineering:</strong> Postgres change data capture into ClickHouse, a real-time leaderboard, streaming fraud detection, a distributed rate limiter, and self-hosted product analytics.</li>
+          <li><strong>Security:</strong> a runtime security monitor (a small Falco) and a per-container eBPF firewall.</li>
+        </ul>
+        <p>I asked for a repo per idea, then for three of them to actually be built: the <strong>flow monitor</strong>, the <strong>DDoS shield</strong>, and (halfway through, because I got greedy) the <strong>packet-path benchmark</strong>. The other eleven got a README with an architecture sketch and a milestone checklist. That turns them into a backlog rather than a graveyard.</p>
+
+        <h2>The catch: I'm on a Mac</h2>
+        <p>eBPF and DPDK only run on Linux. My laptop doesn't have Docker installed, and Apple's clang can't even compile to the BPF target. So the agent couldn't run anything it wrote locally.</p>
+        <p>Its answer was to make GitHub Actions the lab. Ubuntu runners give you <code>sudo</code> and a real kernel, which is enough to:</p>
+        <ul>
+          <li>compile the BPF C with clang,</li>
+          <li>load the program through the <strong>kernel verifier</strong> (each agent has a <code>-verify-only</code> flag for exactly this),</li>
+          <li>attach it to the loopback interface and push real packets through it.</li>
+        </ul>
+        <p>The Go code still compiles locally with <code>GOOS=linux</code>, so type errors surface before anything gets pushed. This was the most useful idea of the session. "It compiles" and "the verifier accepts it and it counts my pings" are very different claims.</p>
+
+        <h2>1. ebpf-flow-monitor</h2>
+        <p>This is a small, homemade NetFlow. An XDP program parses Ethernet, IPv4/IPv6 and TCP/UDP headers, then bumps a counter in an LRU hash map keyed by the 5-tuple. It always returns <code>XDP_PASS</code>, so it observes traffic and never changes it.</p>
+<pre><code>struct flow_val *v = bpf_map_lookup_elem(&amp;flows, &amp;key);
+if (v) {
+    __sync_fetch_and_add(&amp;v-&gt;packets, 1);
+    __sync_fetch_and_add(&amp;v-&gt;bytes, len);
+    v-&gt;last_seen_ns = now;
+} else {
+    struct flow_val nv = { 1, len, now, now };
+    bpf_map_update_elem(&amp;flows, &amp;key, &amp;nv, BPF_NOEXIST);
+}</code></pre>
+        <p>A Go agent built on <code>cilium/ebpf</code> reads the map every five seconds and sends <em>deltas</em> to Kafka. One detail I liked: LRU maps evict entries, so a flow can disappear and come back with its counters reset. The agent compares each flow's <code>first_seen</code> timestamp with the previous read to tell "same flow, more packets" apart from "new flow, same key".</p>
+        <p>On the other side, ClickHouse reads the topic with its Kafka table engine. A materialized view moves rows into a MergeTree table with a 7-day TTL, and Grafana shows throughput, top talkers, top conversations and protocol mix.</p>
+        <p>CI attaches the program to <code>lo</code>, pings localhost five times and checks the output for exactly this:</p>
+<pre><code>{"src_ip":"127.0.0.1","dst_ip":"127.0.0.1","proto":1,"packets":10,"bytes":980}</code></pre>
+        <p>That's ten packets: five echo requests plus five replies.</p>
+
+        <h2>2. xdp-ddos-shield</h2>
+        <p>This is the one I'm proudest of. Every packet goes through this decision order in XDP, before the kernel network stack sees it:</p>
+        <ol>
+          <li>Does the source match the <strong>allowlist</strong> (longest-prefix-match trie)? Pass it.</li>
+          <li>Does it match the <strong>blocklist</strong>? Drop it. The map value is the Postgres rule ID, so every drop can be traced to a rule.</li>
+          <li>Is the source over its per-IP <strong>token bucket</strong>? Drop it.</li>
+        </ol>
+        <p>The token bucket lives entirely in the kernel and uses fixed-point math, with tokens counted in packet-nanoseconds. Refilling is then just <code>elapsed_ns × pps_limit</code>, and a packet costs 10<sup>9</sup> tokens. No floats and no division, which the BPF verifier appreciates.</p>
+        <p>The control plane is the part I'll reuse everywhere. <strong>Postgres is the source of truth</strong> for rules and settings. <strong>Redis is just a doorbell</strong>: after every change the API publishes to a channel, and the agent reacts by syncing the BPF maps with Postgres, deleting stale keys and inserting missing ones. Because the sync rebuilds everything from Postgres, a missed message costs nothing. A 30-second timer also runs the sync and handles rule expiry for free.</p>
+        <p>Dropped packets are sampled into a BPF ring buffer, then sent through Kafka into ClickHouse for forensics. The integration test in CI runs real Postgres and Redis service containers, and it checks:</p>
+        <ul>
+          <li>allowlisted pings succeed,</li>
+          <li>a blocklist rule added through the REST API takes a host to <strong>100% packet loss</strong>,</li>
+          <li>deleting that rule restores traffic <em>live</em>, over Redis, without restarting anything,</li>
+          <li>a ping flood gets rate-limited (26 of 517 packets made it through).</li>
+        </ul>
+
+        <h3>The bug that passed</h3>
+        <p>The first CI run was green, and one step was green for the wrong reason. The rate-limit check pulled the loss percentage out of ping's output with <code>\d+(?=% packet loss)</code>. Ping printed <code>94.971%</code>, so the regex captured <strong>971</strong>, and "971 ≥ 50" passed. The shield really was working, but the test would also have passed with 0.971% loss.</p>
+        <p>I only caught it because I read the actual CI log rather than the green check mark. It took a one-line fix. The lesson costs a lot more if you learn it in production: <strong>a passing test only tells you something if you know why it passed.</strong></p>
+
+        <h2>3. packet-path-benchmark</h2>
+        <p>Same workload, three implementations: a UDP "reflector" that swaps the MAC, IP and port fields and sends the packet straight back.</p>
+        <ul>
+          <li><strong>kernel:</strong> a normal socket with <code>recvmmsg</code>/<code>sendmmsg</code> batching.</li>
+          <li><strong>XDP:</strong> rewrite the headers in the driver hook and return <code>XDP_TX</code>. The packet never reaches the network stack.</li>
+          <li><strong>DPDK:</strong> a poll-mode driver owns the port, and one core busy-polls <code>rx_burst → swap → tx_burst</code>.</li>
+        </ul>
+        <p>A C load generator stamps every packet with a sequence number and a send time, then records the round-trip time of each reply in a 1µs histogram.</p>
+        <p>Two details I hadn't thought about:</p>
+        <ul>
+          <li><strong>You don't have to recompute checksums when you swap source and destination.</strong> IPv4 and UDP checksums are one's-complement sums, and addition doesn't care about order. Swapping fields leaves both checksums valid.</li>
+          <li><strong>veth checksum offload will silently eat your reflected packets.</strong> Packets crossing a veth pair can carry a "checksum to be filled in later" marker. Once XDP or DPDK bounces them back, nobody fills it in, and the receiving kernel throws them away. The benchmark script turns offload off on both ends with <code>ethtool -K veth tx off</code>.</li>
+        </ul>
+        <p>CI builds all three on Ubuntu 24.04 (DPDK runs with <code>--no-huge</code> and the <code>af_packet</code> driver on a veth) and runs a short benchmark:</p>
+        <table>
+          <thead><tr><th>impl</th><th>offered</th><th>loss</th><th>p50 RTT</th><th>p99 RTT</th></tr></thead>
+          <tbody>
+            <tr><td>kernel</td><td>5k pps</td><td>0%</td><td>31.5µs</td><td>47.5µs</td></tr>
+            <tr><td>XDP (generic)</td><td>5k pps</td><td>0%</td><td>15.5µs</td><td>29.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>5k pps</td><td>0%</td><td>19.5µs</td><td>65.5µs</td></tr>
+          </tbody>
+        </table>
+        <p>XDP halves the kernel path's median latency even in generic mode. DPDK looks worse than it really is here, because running it on a veth through <code>af_packet</code> brings the kernel back into the path you were trying to skip. The real comparison needs two machines and a NIC bound to <code>vfio-pci</code>, and that's next on my list. The README covers that setup and the caveat that DPDK busy-polls a core at 100% even when idle. Reporting pps per core is fairer than raw pps.</p>
+
+        <h2>What I took away</h2>
+        <ul>
+          <li><strong>Agents are great at plumbing.</strong> Docker Compose files, ClickHouse Kafka-engine schemas, Grafana provisioning and Makefiles used to eat whole evenings. Handing that off left me free to read the interesting parts: the verifier-friendly parsing, the token bucket, the reconcile loop.</li>
+          <li><strong>Make claims checkable.</strong> The best decision was to make the kernel verifier and real packets part of CI. Without that, three repos of eBPF code written on a Mac would just be a plausible-looking pile of text.</li>
+          <li><strong>Read the evidence, not the badge.</strong> The 971% bug sat behind a green check.</li>
+          <li><strong>Be honest about what's untested.</strong> The Compose stacks (Kafka → ClickHouse → Grafana) haven't run end to end yet, since I had no Docker that day. They're the first thing I'll check on a Linux VM.</li>
+        </ul>
+
+        <h2>Next</h2>
+        <p>None of this is in Rust yet. Everything userspace is Go or C, and the BPF programs are C. The plan is to port the flow monitor to <a href="https://aya-rs.dev" target="_blank" rel="noopener">Aya</a> so the kernel side and the userspace side are both in Rust. The existing CI makes it easy to check that the port behaves the same. After that: run the benchmark on real NICs and add AF_XDP as a fourth contestant.</p>
+        <p>If you're building something similar, or you have opinions about token buckets in BPF, <a href="mailto:oemudainohwo@gmail.com">I'd love to hear from you</a>.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>
