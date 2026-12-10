@@ -25,6 +25,7 @@
     <article class="article">
       <h1>Blocking websites for containers by reading their DNS</h1>
       <time datetime="2026-12-10">Dec 10, 2026</time>
+      <span class="meta">6 min read · <span class="level" title="Senior: assumes systems depth, e.g. kernel networking or performance work">Senior</span></span>
       <div class="body">
         <p>Yesterday's <a href="kernel-to-clickhouse.html">fourteen repos</a> left eleven as README-only designs. Today I built one of them: <strong>ebpf-container-firewall</strong>. Add <code>reddit.com</code> to a deny list, and every Docker container on the machine (or just the one you name) gets <code>Operation not permitted</code> when it tries to connect to reddit.com or any of its subdomains. Remove it and access comes back within a second, without restarting anything.</p>
 

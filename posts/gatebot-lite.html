@@ -25,6 +25,7 @@
     <article class="article">
       <h1>gatebot-lite: a robot that blocks attackers so I can sleep</h1>
       <time datetime="2026-12-10">Dec 10, 2026</time>
+      <span class="meta">5 min read · <span class="level" title="Experienced: assumes you have built and run production services">Experienced</span></span>
       <div class="body">
         <p>Cloudflare has a system called <a href="https://blog.cloudflare.com/meet-gatebot-a-bot-that-allows-us-to-sleep/" target="_blank" rel="noopener">Gatebot</a>. It watches traffic across their network, spots attacks, and pushes mitigations without waking anyone up. I built a very small version in Go to sit on top of two things I already had: the <a href="kernel-to-clickhouse.html">XDP DDoS shield</a> and <a href="mini-edge.html">mini-edge</a>.</p>
         <p>Those two each make local decisions: the shield rate-limits one source at a time, and mini-edge refuses one request at a time. Neither steps back to ask <em>who is attacking me right now, and what should I do about it for the next hour?</em> That's gatebot's job.</p>
