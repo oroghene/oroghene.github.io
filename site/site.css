@@ -79,6 +79,13 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .posts h2 { margin: 0; font-size: 1.45rem; line-height: 1.25; font-weight: 400; letter-spacing: -.01em; }
 .posts p { grid-column: 1; margin: 0; color: var(--soft); }
 .posts time, .article time { color: var(--soft); }
+.posts .meta { grid-column: 2; grid-row: 2; justify-self: end; color: var(--soft); font-size: .92rem; white-space: nowrap; }
+.article .meta { color: var(--soft); }
+.article .meta::before { content: " · "; }
+.meta .level { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; cursor: help; }
+.lede:has(+ .levels) { margin-bottom: 20px; }
+.levels { max-width: 860px; margin: 0 0 9vh; color: var(--soft); font-size: .95rem; }
+.posts time { justify-self: end; }
 .empty { max-width: 860px; margin: 0; padding: 28px 0; border-top: 1px solid var(--line); font-size: 1.2rem; }
 /* Empty message removes itself once a post is listed. */
 .posts:not(:has(li)), .posts:has(li) + .empty { display: none; }
@@ -104,4 +111,6 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   .page { padding-left: var(--gutter); padding-top: 6vh; }
   .bottom { flex-direction: column; align-items: flex-start; gap: 24px; }
   .posts a { grid-template-columns: 1fr; }
+  .posts .meta { grid-column: 1; grid-row: auto; justify-self: start; }
+  .posts time { justify-self: start; }
 }
