@@ -84,8 +84,17 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .article .meta::before { content: " · "; }
 .meta .level { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; cursor: help; }
 .lede:has(+ .levels) { margin-bottom: 20px; }
-.levels { max-width: 860px; margin: 0 0 9vh; color: var(--soft); font-size: .95rem; }
+.levels { max-width: 860px; margin: 0 0 6vh; color: var(--soft); font-size: .95rem; }
 .posts time { justify-self: end; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; max-width: 860px; margin: 0 0 14px; }
+.filters[hidden] { display: none; }
+.filters button { padding: 4px 14px; border: 1px solid var(--line); border-radius: 999px; color: var(--soft); font-size: .95rem; }
+.filters button:hover:not(:disabled) { color: var(--pass); border-color: var(--pass); }
+.filters button[aria-pressed="true"] { color: var(--bg); background: var(--ink); border-color: var(--ink); }
+.filters button:disabled { opacity: .45; cursor: not-allowed; }
+.filters .count { margin-left: 4px; opacity: .7; font-size: .85em; }
+.filter-status { max-width: 860px; min-height: 1.4em; margin: 0 0 10px; color: var(--soft); font-size: .92rem; }
+.posts li[hidden] { display: none; }
 .empty { max-width: 860px; margin: 0; padding: 28px 0; border-top: 1px solid var(--line); font-size: 1.2rem; }
 /* Empty message removes itself once a post is listed. */
 .posts:not(:has(li)), .posts:has(li) + .empty { display: none; }
