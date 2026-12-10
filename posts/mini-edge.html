@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A tiny Cloudflare edge in Rust, on Pingora — Oroghene Emudainohwo</title>
+  <meta name="description" content="mini-edge is a reverse proxy built on Cloudflare's Pingora: a WAF, a Redis rate limiter, hot-reloaded config, request logs in ClickHouse, and clients that keep misbehaving handed down to an XDP shield that drops them in the kernel.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>A tiny Cloudflare edge in Rust, on Pingora</h1>
+      <time datetime="2026-12-10">Dec 10, 2026</time>
+      <div class="body">
+        <p>Yesterday's post ended with "none of this is in Rust yet". So today I asked which of my projects would be best in Rust, then for ideas that would genuinely be <em>better</em> in Rust, not just rewritten in it. The ones I liked most were modeled on Cloudflare, which runs a lot of Rust at its edge. The pick was <strong>mini-edge</strong>: a small reverse proxy on <a href="https://github.com/cloudflare/pingora" target="_blank" rel="noopener">Pingora</a>, the Rust framework Cloudflare open-sourced after using it to replace NGINX.</p>
+
+        <h2>What it does</h2>
+        <p>Every request goes through this, in order:</p>
+        <ol>
+          <li><strong>Rate limit.</strong> A per-client, per-second counter in Redis. Over the limit gets a 429.</li>
+          <li><strong>WAF.</strong> Regex rules over the URI, path, query, method, user agent or a header. A <code>block</code> rule returns 403; a <code>log</code> rule only records the hit.</li>
+          <li><strong>Route.</strong> Exact host beats <code>*</code>, then the longest path prefix wins. No route gets a 404.</li>
+          <li><strong>Proxy</strong> to the upstream, adding <code>X-Forwarded-For</code>.</li>
+          <li><strong>Log</strong> the request to ClickHouse: what the edge did, which rule fired, upstream and total time.</li>
+        </ol>
+        <p>Pingora gives you this as a trait with hooks: <code>request_filter</code> can answer the request itself, <code>upstream_peer</code> picks where it goes, and <code>logging</code> runs at the end whatever happened. Most of mini-edge lives in <code>request_filter</code>:</p>
+<pre><code>if s.over_limit(&amp;ctx.client_ip, live.snap.settings.rate_limit_rps).await {
+    ctx.action = 3;
+    s.strike(ctx.client_ip.clone(), 1, "rate limit".into());
+    respond(session, 429, "429 Too Many Requests (mini-edge rate limit)\n".into(),
+            &amp;[("retry-after", "1".into())]).await?;
+    return Ok(true);
+}</code></pre>
+
+        <h2>Escalation: handing clients down to the kernel</h2>
+        <p>The interesting part is what happens to a client that keeps getting refused. Each 429 is one <em>strike</em> and each WAF block is ten. Strikes live in Redis for 60 seconds. At 50, mini-edge claims the client with a <code>SET NX</code> (so only one request escalates it) and calls my <a href="kernel-to-clickhouse.html">XDP DDoS shield</a>'s API to block the address for five minutes.</p>
+        <p>From then on, the client's packets are dropped by XDP in the driver hook. They never reach the kernel's network stack, let alone the Rust proxy. It's the same layering Cloudflare uses: cheap, crude filtering low in the stack, and expensive, smart filtering high up, with the smart layer feeding the cheap one.</p>
+        <p>To test this on a Mac, the lab gets its own Docker bridge network, and the shield attaches XDP to that bridge, so it sees every packet from the lab's "clients" to the edge. Tested live:</p>
+        <ul>
+          <li>A client that tripped the WAF five times was escalated to shield rule #6. After that it got no answer at all, and the shield counted its packets as <code>drop_block</code>.</li>
+          <li>A different client, at the same moment, got a 200 in 9 ms.</li>
+          <li>An <code>ab</code> flood from a third client got 429s, was escalated after 50 strikes, and left 282 rate-limited requests in ClickHouse.</li>
+        </ul>
+
+        <h2>Config that changes without a restart</h2>
+        <p>Routes, WAF rules and limits live in Postgres, behind a small admin API (axum). After every change, the admin API increments <code>edge:config_version</code> in Redis. The edge checks that number every second, and when it moves, it loads the config, compiles the regexes, and swaps the whole thing in atomically with <a href="https://docs.rs/arc-swap" target="_blank" rel="noopener">arc-swap</a>. In-flight requests finish on the old config, new ones get the new one, and nothing waits on a lock. A new WAF rule takes effect in under two seconds. A rule with a bad regex gets a 400 from the admin API and never reaches the edge.</p>
+
+        <h2>What Rust caught</h2>
+        <p>Two of the compile errors were real bugs that Go would have let me write:</p>
+        <ul>
+          <li><strong>A borrow held across an await.</strong> The WAF reads the request through a view that borrows the session. I first held that view across an <code>.await</code>, and the compiler refused, because the future would no longer be <code>Send</code> and Pingora runs handlers across threads. The fix is to decide inside a block, then await afterwards. The comment in the code says exactly that: <em>"the request view borrows the session and can't live across an await."</em></li>
+          <li><strong>Borrowed temporaries in <code>tokio::join!</code>.</strong> The admin dashboard runs several ClickHouse queries at once, and they borrowed strings that died before the futures did. Taking an owned <code>String</code> fixed it.</li>
+        </ul>
+        <p>The ones the compiler couldn't catch came from running it:</p>
+        <ul>
+          <li><strong>ClickHouse returned <code>411 Length Required</code></strong> for queries sent as a URL parameter with an empty POST body. The SQL now goes in the body.</li>
+          <li><strong>Timestamps came back as local-time strings</strong>, which the browser would have read in the wrong time zone. The API returns epoch milliseconds instead.</li>
+          <li><strong>A raw <code>&lt;script&gt;</code> in the URL gets a 400 from Pingora's HTTP parser</strong> before my WAF ever sees it. That's fine, just surprising. The percent-encoded form reaches the WAF and gets the 403.</li>
+          <li><strong>Port collision.</strong> The little forwarder that lets my browser reach the lab took port 8090, which already belonged to the flow monitor's web panel. The console's flow monitor tab went "not reachable" with <code>Unexpected token 'H', "Hostname: "...</code>: it was parsing the test web server's plain-text reply as JSON. It moved to 8095.</li>
+        </ul>
+        <p>A practical note: Pingora pulls in C libraries (zlib-ng, zstd) that need <code>cmake</code> to build, and a Rust build cache is big. With a cache-mounted multi-stage Dockerfile, the final image is about 128 MB on Debian slim.</p>
+        <figure>
+          <img src="img/netlab-edge.jpg" alt="The Edge page of the console: request counts, latency, a chart of requests by outcome over time, rate-limit settings, the WAF rule table, clients escalated to the XDP shield, top clients and recent refusals." loading="lazy">
+          <figcaption>The Edge page with a lab client browsing normally, plus a few WAF hits and one burst over the rate limit.</figcaption>
+        </figure>
+
+        <h2>CI</h2>
+        <p>Unit tests cover route picking, CIDR matching and every WAF rule. The CI job then brings up the whole stack on GitHub's Ubuntu runner, with a stub shield that records what it's asked to block, and checks proxying, the WAF's 403s, hot reload, a flood that gets 429s and escalated, and the request counts in ClickHouse. I read the log rather than trusting the badge: 85 requests rate-limited, 5 WAF blocks, and the stub shield received <code>{"action": "block", "cidr": "10.98.0.210", ...}</code>.</p>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Plain HTTP only.</strong> In production something terminates TLS in front (or Pingora does, with its rustls or BoringSSL feature).</li>
+          <li><strong>Fixed-window rate limiting</strong> allows up to twice the limit across a second boundary. A sliding window or GCRA would be tighter.</li>
+          <li><strong>One upstream per route,</strong> with no health checks or load balancing yet.</li>
+          <li><strong>The WAF is regex-only:</strong> no request bodies and no anomaly scoring.</li>
+        </ul>
+        <p>mini-edge decides about one request at a time. The <a href="gatebot-lite.html">next post</a> is about the thing that looks at all of them at once.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>

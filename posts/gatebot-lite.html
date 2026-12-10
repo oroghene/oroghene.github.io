@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gatebot-lite: a robot that blocks attackers so I can sleep — Oroghene Emudainohwo</title>
+  <meta name="description" content="A small Go take on Cloudflare's Gatebot: every 10 seconds it reads what my XDP shield and Rust edge logged, decides who is attacking, and blocks them in the kernel and on a Cloudflare IP list. Plus the bug where releasing an attacker re-blocked it ten seconds later.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>gatebot-lite: a robot that blocks attackers so I can sleep</h1>
+      <time datetime="2026-12-10">Dec 10, 2026</time>
+      <div class="body">
+        <p>Cloudflare has a system called <a href="https://blog.cloudflare.com/meet-gatebot-a-bot-that-allows-us-to-sleep/" target="_blank" rel="noopener">Gatebot</a>. It watches traffic across their network, spots attacks, and pushes mitigations without waking anyone up. I built a very small version in Go to sit on top of two things I already had: the <a href="kernel-to-clickhouse.html">XDP DDoS shield</a> and <a href="mini-edge.html">mini-edge</a>.</p>
+        <p>Those two each make local decisions: the shield rate-limits one source at a time, and mini-edge refuses one request at a time. Neither steps back to ask <em>who is attacking me right now, and what should I do about it for the next hour?</em> That's gatebot's job.</p>
+
+        <h2>The loop</h2>
+        <p>Every 10 seconds, gatebot reads the last 60 seconds of what the shield and the edge logged in ClickHouse, and looks for three signals:</p>
+        <table>
+          <thead><tr><th>signal</th><th>from</th><th>fires when (defaults)</th></tr></thead>
+          <tbody>
+            <tr><td><code>shield_flood</code></td><td>shield drops</td><td>one source is over its XDP rate limit at an estimated 300+ pps</td></tr>
+            <tr><td><code>shield_prefix</code></td><td>shield drops</td><td>5+ sources in one /24 are over their limit, together 1000+ pps. The whole /24 gets blocked, as Gatebot does.</td></tr>
+            <tr><td><code>edge_abuse</code></td><td>edge requests</td><td>one client got 40 rate-limited responses, or 5 WAF blocks, in a minute</td></tr>
+          </tbody>
+        </table>
+        <p>The shield only <em>samples</em> its drops (1 in 100 by default), so gatebot estimates packets per second as sampled drops × the sample rate ÷ the window. It reads the rate from the shield's own settings rather than assuming it.</p>
+        <p>A mitigation blocks the target in two places at once: on the shield, which drops it in the kernel, and on a <strong>Cloudflare IP list</strong>. A WAF rule on Cloudflare (<code>ip.src in $gatebot_blocklist</code>) then drops the attacker at Cloudflare's edge, before the traffic ever reaches my connection. That second place is the one that matters for a real attack: you can't out-filter a flood that has already filled your pipe.</p>
+
+        <h2>Rules it follows</h2>
+        <ul>
+          <li><strong>Allowlist first.</strong> A target that overlaps any allowlisted CIDR is never blocked, including a /24 that merely <em>contains</em> an allowlisted host.</li>
+          <li><strong>Networks before hosts.</strong> /24 signals are handled first, and addresses inside an active /24 block are "covered" and left alone.</li>
+          <li><strong>Everything expires.</strong> A first offence lasts 5 minutes. Each repeat within 24 hours lasts 4× longer: 5, 20, 80 minutes, capped at a day.</li>
+          <li><strong>Everything is recorded.</strong> Each decision, and each call to the shield and to Cloudflare, goes into an audit trail with its evidence.</li>
+        </ul>
+<pre><code>func ttlFor(s store.Settings, level int) time.Duration {
+	ttl := float64(s.BaseTTLSeconds) * math.Pow(4, float64(level-1))
+	return time.Duration(math.Min(ttl, float64(s.MaxTTLSeconds))) * time.Second
+}</code></pre>
+
+        <h2>The Cloudflare side is asynchronous</h2>
+        <p>Cloudflare's Lists API doesn't add an item when you ask. It starts a <em>bulk operation</em> and gives you an ID, and you poll that ID until it says <code>completed</code>. An account may have only <strong>one</strong> bulk operation pending at a time. So gatebot has exactly one goroutine that talks to Cloudflare. Everything else writes the desired state to Postgres (this address should be on the list, this one shouldn't) and the worker catches the list up, one operation at a time.</p>
+        <p>To build and test all of that without an account, I wrote <code>fake-cloudflare</code>: an in-memory copy of just the endpoints gatebot uses. It keeps the parts that bite: bearer-token auth, list-name rules, operations that complete after a delay, the one-pending-operation limit, and IP validation.</p>
+
+        <h2>Bug 1: releasing an attacker re-blocked it</h2>
+        <p>Testing against a live SYN flood, gatebot estimated about 333 pps from one source, blocked it at the shield and added it to the list. Then I clicked Release. Ten seconds later, gatebot blocked it again, this time at level two, for 20 minutes.</p>
+        <p>The cause is obvious in hindsight. The detector looks at the last 60 seconds, and those 60 seconds still contained the flood from <em>before</em> I released it. So the next pass saw the same evidence and acted on it again. The fix is a cooldown: after a mitigation ends, evidence from before its end doesn't count. The readings table now says so instead of acting:</p>
+<pre><code>cooling down: #2 released, evidence predates it (48s left)</code></pre>
+        <p>There's a test for it now, because it's exactly the kind of bug that comes back.</p>
+
+        <h2>Bug 2: gatebot trusted its own memory</h2>
+        <p>When I restarted the fake Cloudflare, its in-memory list was wiped, and gatebot still believed every item was in place. On a real account the same thing happens if someone deletes an item in the dashboard. Postgres had become the source of truth for something Postgres doesn't own.</p>
+        <p>The fix was a once-a-minute reconcile: read the real list, re-add anything that should be there and isn't, and recreate the list if it's gone. Writing the test for it turned up a race too. The test deleted an item while the worker was still waiting on the operation that added it, so the reconcile ran before the add had finished. Now a missing item goes back to "pending" and is retried.</p>
+
+        <h2>Testing it end to end</h2>
+        <p>The end-to-end test runs against real ClickHouse and Postgres, with the race detector on. It seeds sampled drops for a flooding /24 and a single flooder, and checks:</p>
+        <ul>
+          <li>the /24 and the single flooder are both blocked, and an allowlisted source isn't;</li>
+          <li>the items reach the (fake) Cloudflare list;</li>
+          <li>a manually deleted item gets re-added by the reconcile;</li>
+          <li>a release doesn't re-block, and expiry removes the item;</li>
+          <li>a repeat offender climbs the ladder.</li>
+        </ul>
+        <p>On its first push, CI failed before running anything. The workflow had a step like <code>run: grep -q -- "--- PASS: TestEndToEnd" test.log</code>, and the <code>": "</code> inside the plain YAML string made it invalid YAML. GitHub's only message was "This run likely failed because of a workflow file issue." Parsing the file locally pointed at the exact line and column. A block scalar (<code>run: |</code>) fixed it.</p>
+        <figure>
+          <img src="img/netlab-gatebot.jpg" alt="The Gatebot page of the console: status pills including Cloudflare live, counts of mitigations, a mitigations table with shield rule and Cloudflare state for each, a block-by-hand form, the last detector pass, the audit trail and thresholds." loading="lazy">
+          <figcaption>The Gatebot page. The audit trail shows the first test against a real Cloudflare account, using a documentation address (192.0.2.1) that can't belong to anyone.</figcaption>
+        </figure>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Thresholds, not baselines.</strong> The real Gatebot learns what normal traffic looks like. This one uses fixed thresholds that you tune.</li>
+          <li><strong>Only refused traffic counts.</strong> An attack spread over many sources that each stay <em>under</em> the shield's per-source limit is invisible, because the shield doesn't export passing traffic per source.</li>
+          <li><strong>One instance.</strong> Two gatebots would both act; there's no leader election.</li>
+        </ul>
+        <p>The <a href="connecting-to-cloudflare.html">last post of the day</a> is about pointing it at a real Cloudflare account, and the token I leaked along the way.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>
