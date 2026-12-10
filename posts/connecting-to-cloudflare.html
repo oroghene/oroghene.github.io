@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pointing my lab at a real Cloudflare account (and leaking a token) — Oroghene Emudainohwo</title>
+  <meta name="description" content="Setting up Cloudflare's tools for a coding agent, putting a domain on Cloudflare from the command line, wiring gatebot-lite to a real IP list and WAF rule, and what I did after pasting an API token into a chat.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>Pointing my lab at a real Cloudflare account (and leaking a token)</h1>
+      <time datetime="2026-12-10">Dec 10, 2026</time>
+      <div class="body">
+        <p>Until this afternoon, <a href="gatebot-lite.html">gatebot-lite</a> had only ever talked to a fake Cloudflare that I wrote myself. The last thread of the day was making it block things on a real account. It took less code than any other part of the day and taught me the most about doing ops through an agent.</p>
+
+        <h2>Setting up the tools</h2>
+        <p>Cloudflare publishes a setup prompt for coding agents at <code>developers.cloudflare.com/agent-setup/prompt.md</code>. I gave Claude Code the URL and asked it to follow the steps. For Claude Code that meant:</p>
+<pre><code>claude plugin marketplace add cloudflare/skills
+claude plugin install cloudflare@cloudflare
+npm install -g cf
+cf auth login</code></pre>
+        <p>The plugin brings Cloudflare's skills (Workers, Durable Objects, the <code>cf</code> CLI and more) and their MCP server. <code>cf</code> is Cloudflare's new CLI for the whole public API. Before installing a global npm package called just <code>cf</code>, the agent checked the registry: repository <code>cloudflare/cf</code>, published by Cloudflare's Workers team. That's worth thirty seconds for any package with a short, squattable name. <code>cf auth login</code> uses a device code: it prints a code, opens the browser, and waits for you to approve.</p>
+        <p>The login is broad. It grants almost every scope on the account: DNS, WAF, Workers, Access, lists and more. Anything run through <code>cf</code> can change the account, so I had the agent preview every write with <code>--dry-run</code> first.</p>
+
+        <h2>Two surprises</h2>
+        <p><strong>The CLI login can't create API tokens.</strong> gatebot needs its own narrow token (just "Account Filter Lists: Edit") so that it never runs with my broad login. But listing or creating tokens through <code>cf</code> returned <code>403 Unauthorized to access requested resource</code>. That's probably the right design: a session that can mint new credentials is a session that can escape its own scope. I made the token in the dashboard.</p>
+        <p><strong>An IP list blocks nothing on its own.</strong> A Cloudflare list only matters when a WAF rule on a <em>domain</em> refers to it, and the account had no domains. So the next step was putting one on Cloudflare.</p>
+
+        <h2>Moving a domain without breaking it</h2>
+        <p>Before touching nameservers, the agent recorded every DNS record the domain had: GitHub Pages' four A records, a <code>www</code> CNAME, five MX records for email forwarding, and an SPF record. That turned out to matter, because Cloudflare's import found <strong>zero</strong> records. If I had switched nameservers straight away, the site and email would both have vanished.</p>
+        <p>It recreated all eleven as DNS-only, not proxied. Putting a GitHub Pages site behind Cloudflare's proxy can break GitHub's certificate renewals, and gatebot only needs a subdomain of its own anyway. It then checked each record against both of Cloudflare's nameservers directly. The first check showed four MX records instead of five, but that was just the last record still propagating; a second check showed all five.</p>
+        <p>Then I changed my mind. I didn't want my real site's domain in a lab experiment, so I used a spare domain instead. Undoing it was one command, <code>cf zones delete</code>, and nothing had changed at the registrar yet, so nothing visible had happened. The spare domain only had a parking page and default email forwarding, so it was the easy case.</p>
+
+        <h2>The list and the rule</h2>
+        <p>The list is one call. The WAF rule goes into the zone's custom-rules phase, and the API for that is a <code>PUT</code> that <strong>replaces every rule in the phase</strong>. So the agent first fetched the phase (a 404 meant there were no rules to lose), then wrote the one rule:</p>
+<pre><code>{"rules": [{
+  "description": "gatebot-lite: block sources gatebot is mitigating",
+  "expression": "ip.src in $gatebot_blocklist",
+  "action": "block"
+}]}</code></pre>
+        <p>The <code>cf</code> CLI is in beta, and it showed. Commands are generated from the API schema, so most of them take a raw <code>--body</code> of JSON rather than friendly flags. Zone-level ruleset commands live under <code>cf rulesets account-rulesets</code>. And <code>-z</code> accepts a domain name, but the dry run showed the name going straight into the URL where the API expects a zone ID. Dry runs earn their keep.</p>
+
+        <h2>The token I leaked</h2>
+        <p>To keep the new token out of the chat, the agent gave me a command that reads it from the clipboard, so the token itself never appears on screen:</p>
+<pre><code>! printf 'CF_API_TOKEN=%s\n' "$(pbpaste)" &gt;&gt; ~/projects/netlab/gatebot-lite/.env</code></pre>
+        <p>I pasted my token over <code>CF_API_TOKEN</code> in that command and ran it. That wrote a broken line to the file, <em>and</em> put the token in the transcript, which was exactly what the command was designed to avoid.</p>
+        <p>The agent noticed without printing the value: it checked the line's shape (same 53 characters on both sides of the <code>=</code>), fixed it, and confirmed the token worked. Then it asked me to roll the token, because a secret that has been in a chat log should be treated as public. I rolled it in the dashboard, and replaced the line with:</p>
+<pre><code>! sed -i '' "s/^CF_API_TOKEN=.*/CF_API_TOKEN=$(pbpaste)/" ~/projects/netlab/gatebot-lite/.env</code></pre>
+        <p>The agent then confirmed the new token was active and that the old one now gets <code>Invalid API Token</code>. The whole thing cost about two minutes, because the token was narrow (one permission on one account) and rolling it was one click. That's the real argument for narrow tokens: not that you won't leak them, but that a leak is cheap.</p>
+
+        <h2>The first real block</h2>
+        <p>With the token in place, gatebot came up in live mode and found the list. For the test I blocked <code>192.0.2.1</code>, an address reserved for documentation, so a mistake couldn't block anyone real. About two seconds later it was on the real Cloudflare list, with the comment <code>gatebot #4 manual</code>. Releasing it in gatebot emptied the list again.</p>
+
+        <h2>What's next</h2>
+        <ul>
+          <li><strong>Nameservers: done.</strong> About twenty minutes after the registrar change, the domain went from "pending" to "active", and public resolvers started returning Cloudflare's nameservers. The WAF rule is now live on a real zone.</li>
+          <li><strong>A real end-to-end test.</strong> Next is a Cloudflare Tunnel from a subdomain to mini-edge on my laptop. Then an attack can be detected locally, added to the list by gatebot, and blocked by Cloudflare, with a Cloudflare block page as the proof.</li>
+          <li><strong>Email.</strong> The registrar's email forwarding may stop once it no longer serves the domain's DNS. If it does, Cloudflare Email Routing can do the same job.</li>
+        </ul>
+
+        <h2>What I took away</h2>
+        <ul>
+          <li><strong>Snapshot before you migrate.</strong> The DNS import found nothing. The only reason that didn't take my site down is that the records were written down first.</li>
+          <li><strong>Read the scope of every write.</strong> "Update the entry point" sounded harmless. It actually meant "replace every rule in this phase".</li>
+          <li><strong>Narrow credentials make mistakes cheap.</strong> I'll make another mistake like the token one. It should cost two minutes again, not a weekend.</li>
+        </ul>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>

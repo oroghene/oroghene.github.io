@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blocking websites for containers by reading their DNS — Oroghene Emudainohwo</title>
+  <meta name="description" content="A per-container website blocker built from eBPF cgroup hooks: the kernel reads every DNS answer a container receives, learns the IPs of blocked sites, and refuses the connection that follows. Plus the CNAME bug that hid in the DNS parser.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>Blocking websites for containers by reading their DNS</h1>
+      <time datetime="2026-12-10">Dec 10, 2026</time>
+      <div class="body">
+        <p>Yesterday's <a href="kernel-to-clickhouse.html">fourteen repos</a> left eleven as README-only designs. Today I built one of them: <strong>ebpf-container-firewall</strong>. Add <code>reddit.com</code> to a deny list, and every Docker container on the machine (or just the one you name) gets <code>Operation not permitted</code> when it tries to connect to reddit.com or any of its subdomains. Remove it and access comes back within a second, without restarting anything.</p>
+
+        <h2>The problem: the kernel doesn't know what a website is</h2>
+        <p>A website is a name. The kernel only sees IP addresses, and a big site's IPs change constantly, across CDNs and round-robin DNS. A static IP blocklist would be wrong within minutes.</p>
+        <p>So the firewall learns the IPs from DNS itself, in the kernel, at the moment the container asks:</p>
+        <ol>
+          <li><strong><code>cgroup_skb/ingress</code></strong> sees every DNS response delivered to a socket inside a container's cgroup. If the question name matches the deny list, it copies every A record in the answer into a <code>denied_ips</code> map. This happens <em>before</em> the application gets the response, so there's no race with the connect that follows.</li>
+          <li><strong><code>cgroup/connect4</code></strong> and <strong><code>cgroup/sendmsg4</code></strong> check the destination of every TCP connect and UDP send (which covers QUIC/HTTP3 too) and return <code>EPERM</code> for a denied IP.</li>
+          <li><strong><code>cgroup_skb/egress</code></strong> drops packets on connections that were already open when you blocked the site.</li>
+        </ol>
+        <p>From inside a container, it looks like this:</p>
+<pre><code>$ docker run --rm alpine wget -T 5 -O /dev/null https://www.reddit.com
+wget: can't connect to remote host (151.101.1.140): Operation not permitted</code></pre>
+        <p>The refusal comes back in about 5 to 25 milliseconds. There's no timeout and no hanging tab, because the connect fails at the syscall.</p>
+
+        <h2>Matching names in the kernel</h2>
+        <p>BPF can't compare strings against a list. Instead, the agent stores a 64-bit hash of each blocked domain in DNS wire format (<code>\x06reddit\x03com\x00</code>). The BPF program hashes every suffix of the queried name that starts at a label boundary, in one backward pass over the bytes:</p>
+<pre><code>h = 0;  for j = len-1 down to i:  h = h * 1099511628211 + name[j]</code></pre>
+        <p>One pass yields the hashes for <code>www.reddit.com</code>, <code>reddit.com</code> and <code>com</code>, and each is one map lookup. That's how subdomains come for free. A Go implementation of the same function has a test that checks the two agree.</p>
+        <p>Getting this past the BPF verifier took three tries:</p>
+        <ul>
+          <li>clang removed a bounds mask it had "proven" unnecessary, and the verifier couldn't follow the proof. <code>barrier_var</code> keeps the mask in.</li>
+          <li>Inlined loops blew up into more than a million verifier states, because every possible name length got explored separately. Splitting the DNS work into BPF <em>global functions</em> fixed it, since the verifier checks each one once, on its own.</li>
+          <li>A <code>continue</code> inside a loop kept two paths alive per iteration. A count-up loop with <code>break</code> keeps one.</li>
+        </ul>
+
+        <h2>The bug: Wikipedia wouldn't block</h2>
+        <p>A global rule for <code>example.com</code> worked straight away. Then I scoped <code>wikipedia.org</code> to one container called <code>victim</code>, and <code>victim</code> kept loading Wikipedia.</p>
+        <p>The ClickHouse event log had the clue. The kernel <em>did</em> match the name: there were <code>dns_match</code> events for <code>victim</code> and <code>wikipedia.org</code>. But each one said it learned <strong>zero</strong> IPs.</p>
+<pre><code>dns_match  victim  0.0.0.0  wikipedia.org  n_ips=0</code></pre>
+        <p><code>en.wikipedia.org</code> isn't an A record. It's a CNAME to <code>dyna.wikimedia.org</code>, and the A record comes after it. My answer-section parser assumed each record's owner name was a two-byte compression pointer, which is true for simple answers like example.com's. For the CNAME chain it wasn't, so the walk gave up after the first record, having learned nothing. The fix was a small global function that skips a name properly, whether it's a pointer or a sequence of labels:</p>
+<pre><code>// Skips a DNS name at off: labels ending in a zero byte or a compression pointer.
+GLOBAL int fw_skip_name(struct __sk_buff *skb, __u32 off)
+{
+	for (int k = 0; k &lt; MAX_NAME / 2; k++) {
+		__u8 b;
+		if (bpf_skb_load_bytes(skb, off, &amp;b, 1))
+			return 0;
+		if (b == 0)
+			return off + 1;
+		if ((b &amp; 0xC0) == 0xC0)
+			return off + 2;
+		if (b &gt; 63)
+			return 0;
+		off += b + 1;
+	}
+	return 0;
+}</code></pre>
+        <p>After that, <code>victim</code> was blocked and a second container, <code>bystander</code>, still loaded Wikipedia. Per-container scoping works because each rule is keyed by cgroup ID, and the agent watches Docker events so a restarted container (which gets a new cgroup) is picked up right away.</p>
+
+        <h2>Same control plane as the shield</h2>
+        <p>The rest reuses the pattern from the DDoS shield: Postgres is the source of truth for the deny list, Redis pub/sub is the doorbell, and the agent reconciles the BPF maps against Postgres on every message and every 30 seconds. Every refusal and every DNS match goes through a ring buffer into ClickHouse, tagged with the container and process. The agent also resolves each blocked domain itself every minute, so IPs get blocked even when a resolver answers a container from cache.</p>
+
+        <h2>Testing it with a real browser</h2>
+        <p>On a Mac, the firewall runs inside Docker Desktop's Linux VM. It blocks sites for containers, not for Safari. To see it in a real browser, I ran a tiny proxy (tinyproxy) <em>in a container</em> and pointed a throwaway Chrome window at it:</p>
+<pre><code>open -na "Google Chrome" --args --proxy-server="http://127.0.0.1:8888" \
+  --user-data-dir=/tmp/fw-test-chrome https://www.reddit.com</code></pre>
+        <p>The proxy makes the real connections, so the firewall applies to them. reddit.com fails with <code>ERR_TUNNEL_CONNECTION_FAILED</code>, github.com loads, and the console lists the refusal under container <code>fw-browser-proxy</code>, process <code>tinyproxy</code>.</p>
+        <figure>
+          <img src="img/netlab-firewall.jpg" alt="The Firewall page of the console: three blocked sites, a chart of refused connections and matched DNS answers over time, a site test showing reddit.com blocked and github.com loaded, and per-site totals." loading="lazy">
+          <figcaption>The console's Firewall page, with a test container trying four sites every few seconds. The spike at the far left is the old agent's own noise, just before the rebuild described below.</figcaption>
+        </figure>
+
+        <h2>The fix that never shipped</h2>
+        <p>One more lesson came up hours later, while taking that screenshot. The chart said the firewall had refused over 4,600 connections in an hour, but the "recent refused connections" table was empty. Every one of those refusals came from the firewall's own agent, pre-resolving blocked domains and trying them.</p>
+        <p>I had fixed exactly that earlier in the day: the commit is called "Don't log the agent's own refused prefetch connections". But the running agent image was built six minutes <em>before</em> that commit, and Docker had crashed twice from a full disk in between, so it was never rebuilt. The code was right and CI was green, but the thing actually running was still the old one. After a rebuild, the agent's noise dropped to zero.</p>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Shared IPs.</strong> Once an IP is learned, it's blocked by IP. Other sites on the same CDN address get blocked too, until the domain is unblocked. Checking the TLS SNI would fix that.</li>
+          <li><strong>DNS the kernel can't read.</strong> DNS over HTTPS or TLS, DNS over TCP, <code>/etc/hosts</code> and hard-coded IPs bypass it. Most containers use plain UDP DNS.</li>
+          <li><strong>IPv4 only</strong> for now: no AAAA answers or <code>connect6</code> yet.</li>
+        </ul>
+        <p>Next up for this one: IPv6, an allow-list mode (block everything except listed sites), and an SNI check to stop over-blocking shared CDN addresses.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>
