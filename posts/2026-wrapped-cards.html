@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>My 2026 Wrapped with Claude — Oroghene Emudainohwo</title>
+<meta name="description" content="A Spotify Wrapped-style recap of a year of conversations with Claude.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,700;12..96,800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* Plan: horizontal snap deck of full-screen story cards, each its own loud gradient; giant numerals, tight type. */
+:root{--ink:#0b0b0f;--paper:#fff;--lime:#c6ff3d;--pink:#ff4fa3;--violet:#7b3cff;--orange:#ff7a1a;--cyan:#22d3ee;--blue:#2f5bff;--mono:'JetBrains Mono',ui-monospace,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--ink);color:var(--paper);font-family:'Bricolage Grotesque',system-ui,sans-serif;overflow:hidden;-webkit-font-smoothing:antialiased}
+h1,h2{font-weight:800;letter-spacing:-.03em;line-height:.92}
+.kicker{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;opacity:.85}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.deck{display:flex;height:100dvh;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none}
+.deck::-webkit-scrollbar{display:none}
+.slide{flex:0 0 100%;min-width:0;height:100dvh;scroll-snap-align:start;position:relative;overflow:hidden;display:flex;flex-direction:column;justify-content:center;padding:calc(64px + env(safe-area-inset-top)) 28px calc(84px + env(safe-area-inset-bottom))}
+.inner{max-width:560px;width:100%;margin:0 auto;position:relative;z-index:2}
+.blob{position:absolute;border-radius:50%;filter:blur(2px);z-index:1;opacity:.9}
+.rise{opacity:0;transform:translateY(24px);transition:opacity .6s ease,transform .6s cubic-bezier(.2,.8,.2,1)}
+.slide.in .rise{opacity:1;transform:none}
+.slide.in .d1{transition-delay:.12s}.slide.in .d2{transition-delay:.28s}.slide.in .d3{transition-delay:.44s}.slide.in .d4{transition-delay:.6s}.slide.in .d5{transition-delay:.76s}
+.huge{font-size:clamp(96px,30vw,190px);font-weight:800;letter-spacing:-.06em;line-height:.85}
+.lede{font-size:20px;line-height:1.35;margin-top:18px;max-width:30ch}
+.small{font-size:15px;line-height:1.45;opacity:.85}
+/* chrome */
+.bars{position:fixed;top:calc(12px + env(safe-area-inset-top));left:14px;right:14px;display:flex;gap:4px;z-index:10}
+.bars i{flex:1;height:3px;border-radius:3px;background:rgba(255,255,255,.3);overflow:hidden}
+.bars i b{display:block;height:100%;width:0;background:#fff;transition:width .35s}
+.nav{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));left:0;right:0;display:flex;justify-content:center;gap:12px;z-index:10}
+.nav button{font:700 14px 'Bricolage Grotesque';padding:12px 20px;border-radius:999px;border:0;background:rgba(0,0,0,.55);color:#fff;backdrop-filter:blur(8px);cursor:pointer}
+.nav button:disabled{opacity:.3}
+</style>
+
+<div class="bars" id="bars" aria-hidden="true"></div>
+<main class="deck" id="deck">
+
+<!-- 1 intro -->
+<style>
+.s-intro{background:radial-gradient(120% 80% at 10% 10%,#2f5bff 0%,transparent 60%),radial-gradient(90% 70% at 100% 100%,#ff4fa3 0%,transparent 60%),#12002e}
+.s-intro h1{font-size:clamp(64px,19vw,128px)}
+.s-intro .yr{color:var(--lime)}
+.stripe{display:flex;gap:6px;margin-top:28px}
+.stripe span{height:10px;flex:1;border-radius:10px}
+</style>
+<section class="slide s-intro" aria-label="Intro">
+  <div class="inner">
+    <p class="kicker rise">You &amp; Claude · Jun 9 → Dec 10</p>
+    <h1 class="rise d1" style="margin-top:16px">Your<br><span class="yr">2026</span><br>Wrapped</h1>
+    <p class="lede rise d2">Six months. A lot of playbooks. One plot twist nobody saw coming.</p>
+    <div class="stripe rise d3"><span style="background:var(--lime)"></span><span style="background:var(--pink)"></span><span style="background:var(--orange)"></span><span style="background:var(--cyan)"></span></div>
+    <p class="small rise d4" style="margin-top:22px">Swipe, tap Next, or use ← → keys.</p>
+  </div>
+</section>
+
+<!-- 2 total -->
+<style>.s-total{background:var(--lime);color:var(--ink)}.s-total .huge{color:var(--violet)}</style>
+<section class="slide s-total" aria-label="Total conversations">
+  <div class="blob" style="width:420px;height:420px;right:-160px;top:-120px;background:var(--violet);opacity:.18"></div>
+  <div class="inner">
+    <p class="kicker rise">This year we talked</p>
+    <div class="huge rise d1">78</div>
+    <h2 class="rise d2" style="font-size:44px">conversations</h2>
+    <p class="lede rise d3">About one every two to three days since June 9. You didn't come to chat. You came to <b>prepare</b>.</p>
+  </div>
+</section>
+
+<!-- 3 busiest month -->
+<style>
+.s-month{background:linear-gradient(160deg,#ff7a1a,#ff2d55)}
+.chart{display:flex;align-items:flex-end;gap:10px;height:200px;margin-top:30px}
+.col{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}
+.col .bar{width:100%;border-radius:10px 10px 4px 4px;background:rgba(255,255,255,.35);height:0;transition:height .9s cubic-bezier(.2,.8,.2,1)}
+.col.peak .bar{background:#fff}
+.col em{font:500 12px var(--mono);font-style:normal}
+.col strong{font-size:15px}
+</style>
+<section class="slide s-month" aria-label="Busiest month">
+  <div class="inner">
+    <p class="kicker rise">Your peak season</p>
+    <h1 class="rise d1" style="font-size:clamp(64px,18vw,112px)">July.</h1>
+    <p class="lede rise d2">23 conversations: an Instagram design, Six Degrees of Collusion, deployment windows, and a whole run of coding problems.</p>
+    <div class="chart rise d3" id="chart"></div>
+  </div>
+</section>
+
+<!-- 4 top genre -->
+<style>
+.s-genre{background:#0d0d14}
+.s-genre h1{font-size:clamp(52px,14vw,92px);background:linear-gradient(90deg,var(--cyan),var(--lime));-webkit-background-clip:text;background-clip:text;color:transparent}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.chips span{padding:9px 14px;border-radius:999px;font-size:15px;font-weight:700;border:1.5px solid rgba(255,255,255,.25)}
+</style>
+<section class="slide s-genre" aria-label="Top genre">
+  <div class="inner">
+    <p class="kicker rise">Your top genre</p>
+    <h1 class="rise d1" style="margin-top:12px">System Design</h1>
+    <p class="lede rise d2">You designed <b>9 systems</b> from scratch this year, most of them modeled on the same GeeksforGeeks template, each with its own diagram.</p>
+    <div class="chips rise d3">
+      <span>Notification platform</span><span>Monitoring &amp; alerting</span><span>Food delivery</span><span>Food reviews</span><span>Cinema booking</span><span>Instagram</span><span>Charity donations</span><span>Fraudster cache</span><span>Payment reconciliation</span>
+    </div>
+  </div>
+</section>
+
+<!-- 5 on repeat -->
+<style>
+.s-repeat{background:linear-gradient(200deg,#7b3cff,#2f0a6b)}
+.loop{font-size:clamp(46px,13vw,84px);font-weight:800;letter-spacing:-.04em;line-height:.95}
+.quote{margin-top:26px;padding:18px 20px;border-radius:18px;background:rgba(255,255,255,.12);font-size:22px;font-weight:700;line-height:1.2}
+.quote small{display:block;font:500 12px var(--mono);letter-spacing:.1em;text-transform:uppercase;opacity:.7;margin-bottom:8px}
+.alsoplayed{margin-top:22px;font-size:16px;line-height:1.6}
+</style>
+<section class="slide s-repeat" aria-label="Concept on repeat">
+  <div class="inner">
+    <p class="kicker rise">The concept you had on repeat</p>
+    <div class="loop rise d1" style="margin-top:14px">Idempotency<span style="color:var(--lime)">.</span></div>
+    <p class="alsoplayed rise d2">Also heavily played: transactional outbox · double-entry ledger · exactly-once · consistent hashing</p>
+    <div class="quote rise d3"><small>Your signature move: the two-plane split</small>Engagement is cheap and eventually consistent. Money is strict and exactly-once.</div>
+  </div>
+</section>
+
+<!-- 6 top artists -->
+<style>
+.s-artists{background:var(--pink);color:var(--ink)}
+.rank{list-style:none;margin-top:22px}
+.rank li{display:flex;align-items:baseline;gap:16px;padding:12px 0;border-bottom:2px solid rgba(0,0,0,.15)}
+.rank b{font-size:44px;font-weight:800;width:44px;letter-spacing:-.04em}
+.rank div{font-size:26px;font-weight:800;letter-spacing:-.02em}
+.rank span{display:block;font-size:14px;font-weight:400;opacity:.8;letter-spacing:0}
+</style>
+<section class="slide s-artists" aria-label="Top tools">
+  <div class="inner">
+    <p class="kicker rise">Your top artists (the tools you kept reaching for)</p>
+    <ol class="rank">
+      <li class="rise d1"><b>1</b><div>Union-Find<span>Linking users through shared devices and cards</span></div></li>
+      <li class="rise d2"><b>2</b><div>Sweep line<span>Allowed windows minus freeze windows, every week</span></div></li>
+      <li class="rise d3"><b>3</b><div>Consistent hashing<span>Virtual nodes, bisect lookups, bounded churn</span></div></li>
+      <li class="rise d4"><b>4</b><div>LRU cache<span>LinkedHashMap first, then the hand-rolled version</span></div></li>
+      <li class="rise d5"><b>5</b><div>Double-entry ledger<span>Wherever money showed up</span></div></li>
+    </ol>
+  </div>
+</section>
+
+<!-- 7 top tracks -->
+<style>
+.s-tracks{background:#101010}
+.track{display:flex;gap:14px;align-items:center;padding:12px 0}
+.track .art{flex:0 0 58px;height:58px;border-radius:10px;display:grid;place-items:center;font-weight:800;font-size:20px;color:var(--ink)}
+.track h3{font-size:19px;font-weight:800;letter-spacing:-.01em}
+.track p{font-size:14px;opacity:.75;margin-top:2px}
+</style>
+<section class="slide s-tracks" aria-label="Top builds">
+  <div class="inner">
+    <p class="kicker rise">Your top tracks · biggest builds</p>
+    <h2 class="rise d1" style="font-size:44px;margin:10px 0 14px">Certified bangers</h2>
+    <div class="track rise d1"><div class="art" style="background:var(--lime)">36</div><div><h3>Payment Reconciliation Playbook</h3><p>36 questions across 7 parts, concurrency section added later</p></div></div>
+    <div class="track rise d2"><div class="art" style="background:var(--pink)">41</div><div><h3>Delayed-Delivery Refund Engine</h3><p>Rule DSL + Strategy pattern, 41 tests passing</p></div></div>
+    <div class="track rise d3"><div class="art" style="background:var(--cyan)">5</div><div><h3>Charity Donation Field Manual</h3><p>5 color-coded flows, curveball flashcards</p></div></div>
+    <div class="track rise d4"><div class="art" style="background:var(--orange)">22</div><div><h3>Instagram Design Playbook</h3><p>22 sections, SVG state machine, hint ladders</p></div></div>
+    <div class="track rise d5"><div class="art" style="background:#fff">⟳</div><div><h3>Consistent Hash Ring</h3><p>Six planted bugs fixed; a 3000 / 3000 / 3000 split</p></div></div>
+  </div>
+</section>
+
+<!-- 8 marathon days -->
+<style>
+.s-bw{background:radial-gradient(100% 70% at 50% 0%,#0f766e,transparent 70%),#041312}
+.trio{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:26px}
+.trio div{border:1.5px solid rgba(255,255,255,.25);border-radius:16px;padding:16px 12px;text-align:center}
+.trio b{display:block;font-size:26px;font-weight:800;color:var(--lime)}
+.trio span{font-size:12px;opacity:.8;line-height:1.3;display:block;margin-top:6px}
+</style>
+<section class="slide s-bw" aria-label="Marathon days">
+  <div class="inner">
+    <p class="kicker rise">Your marathon days</p>
+    <h1 class="rise d1" style="font-size:clamp(52px,14vw,88px);margin-top:12px">Four in<br>one day.</h1>
+    <p class="lede rise d2">Three times this year you opened four conversations before the day was out.</p>
+    <div class="trio rise d3">
+      <div><b>Jun 13</b><span>Pay from event streams, a refund engine, a hash ring</span></div>
+      <div><b>Aug 11</b><span>Java threads, twice, and a practice IDE</span></div>
+      <div><b>Aug 24</b><span>Three project deep dives and HashMap internals</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- 9 coding -->
+<style>
+.s-code{background:#f3efe6;color:var(--ink)}
+.diff{margin-top:22px;font:500 15px/1.7 var(--mono);background:#0b0b0f;color:#e6e6e6;border-radius:16px;padding:16px 18px;overflow-x:auto}
+.diff .m{color:#ff6b8b}.diff .p{color:var(--lime)}
+.oa{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:18px}
+.oa span{background:#fff;border-radius:12px;padding:10px 12px;font-size:14px;font-weight:700;border:1.5px solid rgba(0,0,0,.1)}
+.oa span i{display:block;font:500 11px var(--mono);font-style:normal;opacity:.6;margin-top:2px}
+</style>
+<section class="slide s-code" aria-label="Coding era">
+  <div class="inner">
+    <p class="kicker rise">Your coding era</p>
+    <h2 class="rise d1" style="font-size:clamp(40px,11vw,64px);margin-top:10px">Readable &gt; clever. Every time.</h2>
+    <div class="diff rise d2"><span class="m">- lo, hi, cd, ucs</span><br><span class="p">+ epoch_start, epoch_end,</span><br><span class="p">+ change_date, this_users_changes</span></div>
+    <div class="oa rise d3">
+      <span>Six Degrees of Collusion<i>union-find</i></span>
+      <span>Deployment windows<i>sweep line</i></span>
+      <span>Account scheduler<i>LRU</i></span>
+      <span>Bitmap renderer<i>RLE</i></span>
+      <span>Chat billing<i>proration</i></span>
+      <span>Email scheduler<i>epochs</i></span>
+    </div>
+  </div>
+</section>
+
+<!-- 10 plot twist -->
+<style>
+.s-twist{background:linear-gradient(180deg,#ffffff 0%,#d9f7ff 100%);color:var(--ink)}
+.s-twist h1{font-size:clamp(56px,15vw,100px)}
+.s-twist h1 s{opacity:.35;text-decoration-thickness:6px}
+.classes{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.classes span{background:var(--ink);color:#fff;border-radius:999px;padding:9px 14px;font-size:14px;font-weight:700}
+</style>
+<section class="slide s-twist" aria-label="Plot twist">
+  <div class="inner">
+    <p class="kicker rise">Then, in the fall… a plot twist</p>
+    <h1 class="rise d1" style="margin-top:12px"><s>Packets</s><br>Patients.</h1>
+    <p class="lede rise d2">You started the path from engineering to nursing, and the chats filled up with coursework.</p>
+    <div class="classes rise d3"><span>Pathophysiology</span><span>Microbiology</span><span>A&amp;P 1</span><span>A&amp;P 2</span><span>Nutrition</span></div>
+  </div>
+</section>
+
+<!-- 11 side quests -->
+<style>
+.s-side{background:var(--orange);color:var(--ink)}
+.quests{list-style:none;margin-top:20px;display:grid;gap:10px}
+.quests li{background:rgba(255,255,255,.88);border-radius:14px;padding:12px 14px;font-size:16px;font-weight:700;display:flex;gap:12px;align-items:center}
+.quests li em{font-style:normal;font-size:22px}
+</style>
+<section class="slide s-side" aria-label="Side quests">
+  <div class="inner">
+    <p class="kicker rise">Deep cuts · side quests</p>
+    <h2 class="rise d1" style="font-size:clamp(44px,12vw,72px);margin-top:10px">You also wandered.</h2>
+    <ul class="quests">
+      <li class="rise d1"><em>🦜</em>Working through the LangChain foundations course</li>
+      <li class="rise d2"><em>🎮</em>Researching AI prompt-to-game creation systems</li>
+      <li class="rise d3"><em>📏</em>Learning what rubric-based benchmarks are</li>
+      <li class="rise d4"><em>💻</em>Booting Windows 11 ARM in VirtualBox</li>
+      <li class="rise d5"><em>✅</em>Building a todo app for your phone</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 12 personality -->
+<style>
+.s-persona{background:conic-gradient(from 200deg at 50% 40%,#2f5bff,#7b3cff,#ff4fa3,#ff7a1a,#2f5bff)}
+.badge{background:rgba(11,11,15,.82);border-radius:28px;padding:28px 24px;backdrop-filter:blur(6px)}
+.badge h1{font-size:clamp(44px,12vw,72px);color:var(--lime)}
+.traits{display:grid;gap:8px;margin-top:18px;font-size:16px;line-height:1.4}
+.traits div::before{content:"→ ";color:var(--pink);font-weight:800}
+</style>
+<section class="slide s-persona" aria-label="Your Claude personality">
+  <div class="inner">
+    <div class="badge rise d1">
+      <p class="kicker">Your Claude personality</p>
+      <h1 style="margin-top:12px">The Playbook Architect</h1>
+      <p class="lede" style="font-size:18px">You rarely asked for just an answer. You asked for the field manual: color-coded, rehearsable, with the landmines marked.</p>
+      <div class="traits">
+        <div>Wants the weak spot named before anyone else finds it</div>
+        <div>Won't claim a number you can't defend</div>
+        <div>Turns every doc into an HTML playbook</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 13 summary card -->
+<style>
+.s-sum{background:#0b0b0f}
+.card{border-radius:26px;padding:24px;background:linear-gradient(150deg,#2f5bff,#7b3cff 55%,#ff4fa3)}
+.card .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 14px;margin-top:18px}
+.card .grid b{display:block;font-size:34px;font-weight:800;letter-spacing:-.03em;line-height:1}
+.card .grid span{font:500 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;opacity:.85}
+.card .foot{margin-top:20px;display:flex;justify-content:space-between;font:500 12px var(--mono);opacity:.85}
+.copy{margin-top:16px;width:100%;font:800 16px 'Bricolage Grotesque';padding:15px;border-radius:999px;border:0;background:var(--lime);color:var(--ink);cursor:pointer}
+</style>
+<section class="slide s-sum" aria-label="Summary card">
+  <div class="inner">
+    <div class="card rise d1">
+      <p class="kicker">2026 Wrapped · You &amp; Claude</p>
+      <div class="grid">
+        <div><span>Conversations</span><b>78</b></div>
+        <div><span>Top month</span><b>July</b></div>
+        <div><span>Top genre</span><b>System Design</b></div>
+        <div><span>On repeat</span><b>Idempotency</b></div>
+        <div><span>Top tool</span><b>Union-Find</b></div>
+        <div><span>Plot twist</span><b>Nursing</b></div>
+      </div>
+      <div class="foot"><span>The Playbook Architect</span><span>Jun–Dec</span></div>
+    </div>
+    <button class="copy rise d2" id="copyBtn">Copy my Wrapped</button>
+  </div>
+</section>
+
+<!-- 14 outro -->
+<style>
+.s-out{background:var(--lime);color:var(--ink);text-align:left}
+.s-out h1{font-size:clamp(60px,17vw,112px)}
+</style>
+<section class="slide s-out" aria-label="Outro">
+  <div class="inner">
+    <p class="kicker rise">That's a wrap</p>
+    <h1 class="rise d1" style="margin-top:12px">See you<br>in 2027.</h1>
+    <p class="lede rise d2">Whatever comes next, a new system or a clinical rotation, bring the playbook.</p>
+    <p class="small rise d3" style="margin-top:28px">Counted from the chats Claude can see, June 9 – December 10, 2026. A few private chats were left out on purpose.</p>
+    <p class="rise d4" style="margin-top:22px"><a href="2026-wrapped.html" style="font-weight:800;text-decoration:underline">← Back to the post</a></p>
+  </div>
+</section>
+
+</main>
+
+<nav class="nav"><button id="prev" aria-label="Previous slide">← Back</button><button id="next" aria-label="Next slide">Next →</button></nav>
+
+<script>
+const deck=document.getElementById('deck');
+const slides=[...deck.querySelectorAll('.slide')];
+const bars=document.getElementById('bars');
+slides.forEach(()=>{const i=document.createElement('i');i.appendChild(document.createElement('b'));bars.appendChild(i)});
+const fills=[...bars.querySelectorAll('b')];
+
+// month chart
+const months=[['Jun',8],['Jul',23],['Aug',18],['Sep',9],['Oct',9],['Nov',9],['Dec',2]];
+const chart=document.getElementById('chart');
+const maxCount=Math.max(...months.map(m=>m[1]));
+months.forEach(([label,count])=>{
+  const column=document.createElement('div');
+  column.className='col'+(count===maxCount?' peak':'');
+  column.innerHTML=`<strong>${count}</strong><div class="bar" data-h="${count/maxCount*100}"></div><em>${label}</em>`;
+  chart.appendChild(column);
+});
+
+let currentIndex=0;
+function setActive(index){
+  currentIndex=index;
+  fills.forEach((fill,i)=>fill.style.width=i<=index?'100%':'0');
+  document.getElementById('prev').disabled=index===0;
+  document.getElementById('next').textContent=index===slides.length-1?'Replay ↺':'Next →';
+}
+const observer=new IntersectionObserver(entries=>{
+  entries.forEach(entry=>{
+    if(entry.isIntersecting&&entry.intersectionRatio>0.55){
+      entry.target.classList.add('in');
+      const index=slides.indexOf(entry.target);
+      setActive(index);
+      entry.target.querySelectorAll('.bar').forEach(bar=>bar.style.height=bar.dataset.h+'%');
+    }
+  });
+},{root:deck,threshold:[0.55]});
+slides.forEach(slide=>observer.observe(slide));
+
+function goTo(index){
+  const target=slides[(index+slides.length)%slides.length];
+  target.scrollIntoView({behavior:'smooth',inline:'start',block:'nearest'});
+}
+document.getElementById('prev').onclick=()=>goTo(currentIndex-1);
+document.getElementById('next').onclick=()=>goTo(currentIndex===slides.length-1?0:currentIndex+1);
+document.addEventListener('keydown',event=>{
+  if(event.key==='ArrowRight')goTo(currentIndex===slides.length-1?0:currentIndex+1);
+  if(event.key==='ArrowLeft'&&currentIndex>0)goTo(currentIndex-1);
+});
+
+document.getElementById('copyBtn').onclick=async(event)=>{
+  const summaryText=`My 2026 Wrapped with Claude 🎧
+78 conversations · peak month: July (23)
+Top genre: System Design (9 systems)
+On repeat: Idempotency
+Top tool: Union-Find
+Plot twist: engineering → nursing
+Personality: The Playbook Architect`;
+  try{await navigator.clipboard.writeText(summaryText);event.target.textContent='Copied ✓'}
+  catch(error){event.target.textContent='Copy not allowed here'}
+  setTimeout(()=>event.target.textContent='Copy my Wrapped',2000);
+};
+setActive(0);
+</script>
+</body>
+</html>

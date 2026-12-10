@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My 2026, Wrapped by Claude — Oroghene Emudainohwo</title>
+  <meta name="description" content="I asked Claude to make a Spotify Wrapped of everything we worked on this year: 78 conversations, 9 system designs, one concept on repeat, and a plot twist.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <script src="../site/theme.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>My 2026, Wrapped by Claude</h1>
+      <time datetime="2026-12-10">Dec 10, 2026</time>
+      <div class="body">
+        <p>Spotify does a Wrapped every December, so I asked Claude to make one for the work we did together this year. It went back through our chats from June to now and turned them into a deck of swipeable story cards.</p>
+
+        <p><a href="2026-wrapped-cards.html"><strong>Swipe through the cards →</strong></a></p>
+
+        <h2>The numbers</h2>
+        <table>
+          <tr><th>Conversations</th><td>78, since June 9</td></tr>
+          <tr><th>Busiest month</th><td>July, with 23</td></tr>
+          <tr><th>Top genre</th><td>System design (9 systems)</td></tr>
+          <tr><th>On repeat</th><td>Idempotency</td></tr>
+          <tr><th>Top tool</th><td>Union-Find</td></tr>
+          <tr><th>Personality</th><td>The Playbook Architect</td></tr>
+        </table>
+
+        <h2>Top genre: system design</h2>
+        <p>I designed nine systems from scratch: a notification platform, a monitoring and alerting stack, food delivery, food reviews, cinema booking, Instagram, a charity donation service, a fraudster cache, and payment reconciliation. Most started from the same GeeksforGeeks layout and ended with a diagram.</p>
+        <p>The idea I kept coming back to was splitting a system into two planes. Engagement is cheap and eventually consistent. Money is strict and exactly-once. Idempotency, the transactional outbox and the double-entry ledger showed up in almost every design.</p>
+
+        <h2>Readable over clever</h2>
+        <p>July was mostly coding problems: Six Degrees of Collusion with Union-Find, deployment windows with a sweep line, an LRU account scheduler, a bitmap font renderer with RLE, chat billing, and an email scheduler. The card I like most is a diff from that month. More than once I asked for a rewrite just to rename <code>lo, hi, cd</code> to <code>epoch_start, epoch_end, change_date</code>.</p>
+
+        <h2>The plot twist</h2>
+        <p>In the fall, the chats switched from packets to patients. I started on the path from engineering to nursing, and Claude ended up helping me study pathophysiology, microbiology, anatomy and physiology, and nutrition.</p>
+
+        <h2>Side quests</h2>
+        <ul>
+          <li>Working through the LangChain foundations course</li>
+          <li>Researching AI systems that generate games from a prompt</li>
+          <li>Learning what rubric-based benchmarks are</li>
+          <li>Building a todo app for my phone</li>
+          <li>Booting Windows 11 ARM in VirtualBox</li>
+        </ul>
+
+        <h2>The verdict</h2>
+        <p>Claude called me "The Playbook Architect" because I rarely asked for just an answer. I asked for the field manual: color-coded, rehearsable, with the landmines marked. That's fair.</p>
+
+        <p><a href="2026-wrapped-cards.html">See the full Wrapped →</a></p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+  </footer>
+</body>
+</html>
