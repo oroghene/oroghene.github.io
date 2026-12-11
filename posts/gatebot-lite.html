@@ -29,6 +29,64 @@
       <span class="meta">5 min read · <span class="level" title="Experienced: assumes you have built and run production services">Experienced</span></span>
       <div class="body">
         <p>Cloudflare has a system called <a href="https://blog.cloudflare.com/meet-gatebot-a-bot-that-allows-us-to-sleep/" target="_blank" rel="noopener">Gatebot</a>. It watches traffic across their network, spots attacks, and pushes mitigations without waking anyone up. I built a very small version in Go to sit on top of two things I already had: the <a href="kernel-to-clickhouse.html">XDP DDoS shield</a> and <a href="mini-edge.html">mini-edge</a>.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 330" role="img" aria-labelledby="hld-gatebot-t hld-gatebot-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-gatebot-t">High-level design: gatebot-lite</title><desc id="hld-gatebot-d">The XDP shield and mini-edge log to ClickHouse. Every 10 seconds gatebot-lite reads the last 60 seconds, decides, records the mitigation in Postgres, and blocks the source on the shield and on a Cloudflare IP list that a WAF rule refers to.</desc>
+<defs><marker id="hld-gatebot-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="596" y="40" width="156" height="270" rx="10"/>
+<text class="gt" x="606" y="56">Cloudflare</text>
+<path class="edge" d="M146,80 L178,80 L178,116 L210,116" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M146,178 L178,178 L178,140 L210,140" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M330,128 L390,128" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M475,170 L475,220" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M330,255 L390,255" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M475,86 L475,22 L81,22 L81,52" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M560,128 L583,128 L583,102 L606,102" marker-end="url(#hld-gatebot-a)"/>
+<path class="edge" d="M675,132 L675,178" marker-end="url(#hld-gatebot-a)"/>
+<rect class="node hook" x="16" y="52" width="130" height="56" rx="6"/>
+<text x="81" y="76" text-anchor="middle">XDP shield</text>
+<text class="sub" x="81" y="92" text-anchor="middle">sampled drops</text>
+<rect class="node box" x="16" y="150" width="130" height="56" rx="6"/>
+<text x="81" y="174" text-anchor="middle">mini-edge</text>
+<text class="sub" x="81" y="190" text-anchor="middle">WAF · 429s</text>
+<path class="node store" d="M210,103 a60.0,5 0 0 0 120,0 a60.0,5 0 0 0 -120,0 v50 a60.0,5 0 0 0 120,0 v-50"/>
+<text x="270" y="127" text-anchor="middle">ClickHouse</text>
+<text class="sub" x="270" y="143" text-anchor="middle">last 60 s</text>
+<rect class="node box" x="390" y="86" width="170" height="84" rx="6"/>
+<text x="475" y="116" text-anchor="middle">gatebot-lite (Go)</text>
+<text class="sub" x="475" y="132" text-anchor="middle">every 10 s:</text>
+<text class="sub" x="475" y="148" text-anchor="middle">detect → decide → act</text>
+<path class="node store" d="M390,225 a85.0,5 0 0 0 170,0 a85.0,5 0 0 0 -170,0 v60 a85.0,5 0 0 0 170,0 v-60"/>
+<text x="475" y="246" text-anchor="middle">Postgres</text>
+<text class="sub" x="475" y="262" text-anchor="middle">mitigations · TTLs</text>
+<text class="sub" x="475" y="278" text-anchor="middle">allowlist · audit</text>
+<rect class="node ext" x="210" y="228" width="120" height="54" rx="6"/>
+<text x="270" y="251" text-anchor="middle">console</text>
+<text class="sub" x="270" y="267" text-anchor="middle">release</text>
+<path class="node store" d="M606,77 a69.0,5 0 0 0 138,0 a69.0,5 0 0 0 -138,0 v50 a69.0,5 0 0 0 138,0 v-50"/>
+<text x="675" y="101" text-anchor="middle">IP list</text>
+<text class="sub" x="675" y="117" text-anchor="middle">gatebot_blocklist</text>
+<rect class="node hook" x="606" y="178" width="138" height="74" rx="6"/>
+<text x="675" y="203" text-anchor="middle">WAF rule</text>
+<text class="sub" x="675" y="219" text-anchor="middle">ip.src in $list</text>
+<text class="sub" x="675" y="235" text-anchor="middle">→ block</text>
+<rect class="lblbg" x="158" y="89" width="40" height="13" rx="3"/>
+<text class="lbl" x="178" y="99" text-anchor="middle">drops</text>
+<rect class="lblbg" x="149" y="150" width="58" height="13" rx="3"/>
+<text class="lbl" x="178" y="160" text-anchor="middle">refusals</text>
+<rect class="lblbg" x="340" y="119" width="40" height="13" rx="3"/>
+<text class="lbl" x="360" y="129" text-anchor="middle">query</text>
+<rect class="lblbg" x="417" y="186" width="115" height="13" rx="3"/>
+<text class="lbl" x="475" y="196" text-anchor="middle">record · cooldown</text>
+<rect class="lblbg" x="180" y="13" width="197" height="13" rx="3"/>
+<text class="lbl" x="278" y="23" text-anchor="middle">block rule: drop in the kernel</text>
+<rect class="lblbg" x="563" y="106" width="40" height="13" rx="3"/>
+<text class="lbl" x="583" y="116" text-anchor="middle">items</text>
+<rect class="lblbg" x="649" y="146" width="52" height="13" rx="3"/>
+<text class="lbl" x="675" y="156" text-anchor="middle">used by</text>
+</svg>
+<figcaption>High-level design. One decision, two enforcement points: the shield drops the source in the kernel, and Cloudflare drops it at its edge before it reaches the laptop.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
         <p>Those two each make local decisions: the shield rate-limits one source at a time, and mini-edge refuses one request at a time. Neither steps back to ask <em>who is attacking me right now, and what should I do about it for the next hour?</em> That's gatebot's job.</p>
 
         <h2>The loop</h2>

@@ -29,6 +29,96 @@
       <span class="meta">6 min read · <span class="level" title="Senior: assumes systems depth, e.g. kernel networking or performance work">Senior</span></span>
       <div class="body">
         <p>Yesterday's <a href="kernel-to-clickhouse.html">fourteen repos</a> left eleven as README-only designs. Today I built one of them: <strong>ebpf-container-firewall</strong>. Add <code>reddit.com</code> to a deny list, and every Docker container on the machine (or just the one you name) gets <code>Operation not permitted</code> when it tries to connect to reddit.com or any of its subdomains. Remove it and access comes back within a second, without restarting anything.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 470" role="img" aria-labelledby="hld-firewall-t hld-firewall-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-firewall-t">High-level design: ebpf-container-firewall</title><desc id="hld-firewall-d">Postgres holds the deny list; the API writes it and rings Redis; the agent reconciles BPF maps. In the kernel, the ingress hook learns IPs from DNS answers, connect4/sendmsg4 refuse them with EPERM, egress drops open flows, and events flow through a ring buffer to ClickHouse.</desc>
+<defs><marker id="hld-firewall-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="8" y="8" width="744" height="128" rx="10"/>
+<text class="gt" x="18" y="24">Control plane (userspace)</text>
+<rect class="grp" x="8" y="170" width="744" height="172" rx="10"/>
+<text class="gt" x="18" y="186">Linux kernel: eBPF on each container&#x27;s cgroup</text>
+<rect class="grp" x="8" y="368" width="744" height="94" rx="10"/>
+<text class="gt" x="18" y="384">Container</text>
+<path class="edge" d="M148,72 L190,72" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M83,100 L83,122 L412,122 L412,100" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M472,72 L514,72" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M574,44 L574,30 L250,30 L250,44" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M634,72 L660,72" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M98,248 L98,274" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M178,302 L202,302 L202,265 L226,265" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M366,265 L393,265 L393,228 L420,228" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M366,265 L393,265 L393,302 L420,302" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M600,302 L622,302 L622,265 L644,265" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M538,100 L538,152 L98,152 L98,200" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M538,100 L538,152 L296,152 L296,237" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M694,237 L694,160 L610,160 L610,100" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M98,396 L98,330" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M188,396 L188,352 L510,352 L510,330" marker-end="url(#hld-firewall-a)"/>
+<path class="edge" d="M218,422 L560,422" marker-end="url(#hld-firewall-a)"/>
+<rect class="node box" x="18" y="44" width="130" height="56" rx="6"/>
+<text x="83" y="68" text-anchor="middle">fw-api</text>
+<text class="sub" x="83" y="84" text-anchor="middle">block · unblock</text>
+<path class="node store" d="M190,49 a60.0,5 0 0 0 120,0 a60.0,5 0 0 0 -120,0 v46 a60.0,5 0 0 0 120,0 v-46"/>
+<text x="250" y="71" text-anchor="middle">Postgres</text>
+<text class="sub" x="250" y="87" text-anchor="middle">deny list</text>
+<path class="node store" d="M352,49 a60.0,5 0 0 0 120,0 a60.0,5 0 0 0 -120,0 v46 a60.0,5 0 0 0 120,0 v-46"/>
+<text x="412" y="71" text-anchor="middle">Redis</text>
+<text class="sub" x="412" y="87" text-anchor="middle">pub/sub</text>
+<rect class="node box" x="514" y="44" width="120" height="56" rx="6"/>
+<text x="574" y="68" text-anchor="middle">fw-agent</text>
+<text class="sub" x="574" y="84" text-anchor="middle">reconcile 30s</text>
+<path class="node store" d="M660,49 a42.0,5 0 0 0 84,0 a42.0,5 0 0 0 -84,0 v46 a42.0,5 0 0 0 84,0 v-46"/>
+<text x="702" y="71" text-anchor="middle">ClickHouse</text>
+<text class="sub" x="702" y="87" text-anchor="middle">events</text>
+<path class="node store" d="M18,205 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v38 a80.0,5 0 0 0 160,0 v-38"/>
+<text x="98" y="223" text-anchor="middle">blocked names</text>
+<text class="sub" x="98" y="239" text-anchor="middle">(suffix hashes)</text>
+<rect class="node hook" x="18" y="274" width="160" height="56" rx="6"/>
+<text x="98" y="298" text-anchor="middle">cgroup_skb/ingress</text>
+<text class="sub" x="98" y="314" text-anchor="middle">read DNS answers</text>
+<path class="node store" d="M226,242 a70.0,5 0 0 0 140,0 a70.0,5 0 0 0 -140,0 v46 a70.0,5 0 0 0 140,0 v-46"/>
+<text x="296" y="264" text-anchor="middle">denied_ips</text>
+<text class="sub" x="296" y="280" text-anchor="middle">learned A records</text>
+<rect class="node hook" x="420" y="200" width="180" height="56" rx="6"/>
+<text x="510" y="224" text-anchor="middle">cgroup_skb/egress</text>
+<text class="sub" x="510" y="240" text-anchor="middle">drop open flows</text>
+<rect class="node hook" x="420" y="274" width="180" height="56" rx="6"/>
+<text x="510" y="298" text-anchor="middle">connect4 · sendmsg4</text>
+<text class="sub" x="510" y="314" text-anchor="middle">refuse with EPERM</text>
+<path class="node store" d="M644,242 a50.0,5 0 0 0 100,0 a50.0,5 0 0 0 -100,0 v46 a50.0,5 0 0 0 100,0 v-46"/>
+<text x="694" y="264" text-anchor="middle">ring</text>
+<text class="sub" x="694" y="280" text-anchor="middle">buffer</text>
+<rect class="node box" x="18" y="396" width="200" height="52" rx="6"/>
+<text x="118" y="418" text-anchor="middle">app in container</text>
+<text class="sub" x="118" y="434" text-anchor="middle">wget · proxy · browser</text>
+<rect class="node ext" x="560" y="396" width="184" height="52" rx="6"/>
+<text x="652" y="418" text-anchor="middle">DNS &amp; websites</text>
+<text class="sub" x="652" y="434" text-anchor="middle">(allowed traffic)</text>
+<rect class="lblbg" x="149" y="63" width="40" height="13" rx="3"/>
+<text class="lbl" x="169" y="73" text-anchor="middle">write</text>
+<rect class="lblbg" x="221" y="113" width="52" height="13" rx="3"/>
+<text class="lbl" x="248" y="123" text-anchor="middle">publish</text>
+<rect class="lblbg" x="476" y="63" width="33" height="13" rx="3"/>
+<text class="lbl" x="493" y="73" text-anchor="middle">ring</text>
+<rect class="lblbg" x="364" y="21" width="96" height="13" rx="3"/>
+<text class="lbl" x="412" y="31" text-anchor="middle">read deny list</text>
+<rect class="lblbg" x="78" y="252" width="40" height="13" rx="3"/>
+<text class="lbl" x="98" y="262" text-anchor="middle">match</text>
+<rect class="lblbg" x="182" y="274" width="40" height="13" rx="3"/>
+<text class="lbl" x="202" y="284" text-anchor="middle">learn</text>
+<rect class="lblbg" x="373" y="274" width="40" height="13" rx="3"/>
+<text class="lbl" x="393" y="284" text-anchor="middle">check</text>
+<rect class="lblbg" x="286" y="143" width="65" height="13" rx="3"/>
+<text class="lbl" x="318" y="153" text-anchor="middle">sync maps</text>
+<rect class="lblbg" x="637" y="151" width="46" height="13" rx="3"/>
+<text class="lbl" x="660" y="161" text-anchor="middle">events</text>
+<rect class="lblbg" x="59" y="354" width="77" height="13" rx="3"/>
+<text class="lbl" x="98" y="364" text-anchor="middle">DNS answers</text>
+<rect class="lblbg" x="288" y="343" width="121" height="13" rx="3"/>
+<text class="lbl" x="349" y="353" text-anchor="middle">connect() · send()</text>
+</svg>
+<figcaption>High-level design. Postgres is the source of truth; the agent keeps the kernel&#x27;s maps in step with it. In the kernel, DNS answers teach the firewall which IPs to refuse.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
 
         <h2>The problem: the kernel doesn't know what a website is</h2>
         <p>A website is a name. The kernel only sees IP addresses, and a big site's IPs change constantly, across CDNs and round-robin DNS. A static IP blocklist would be wrong within minutes.</p>

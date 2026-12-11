@@ -29,6 +29,67 @@
       <span class="meta">5 min read · <span class="level" title="Experienced: assumes you have built and run production services">Experienced</span></span>
       <div class="body">
         <p><span style="color: var(--drop);">Yesterday</span>'s post ended with "none of this is in Rust yet". So today I asked which of my projects would be best in Rust, then for ideas that would genuinely be <em>better</em> in Rust, not just rewritten in it. The ones I liked most were modeled on Cloudflare, which runs a lot of Rust at its edge. The pick was <strong>mini-edge</strong>: a small reverse proxy on <a href="https://github.com/cloudflare/pingora" target="_blank" rel="noopener">Pingora</a>, the Rust framework Cloudflare open-sourced after using it to replace NGINX.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 390" role="img" aria-labelledby="hld-edge-t hld-edge-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-edge-t">High-level design: mini-edge</title><desc id="hld-edge-d">Clients pass the XDP shield, then mini-edge (Pingora) applies rate limit, WAF and routing before proxying upstream. Redis holds counters, strikes and the config version; Postgres holds routes and rules written by the admin API; every request is logged to ClickHouse. Repeat offenders are escalated to a shield block rule.</desc>
+<defs><marker id="hld-edge-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<path class="edge" d="M126,94 L160,94" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M284,94 L320,94" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M524,94 L568,94" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M351,50 L351,24 L222,24 L222,64" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M340,138 L340,166 L234,166 L234,194" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M432,194 L432,166 L442,166 L442,138" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M504,138 L504,166 L654,166 L654,194" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M432,306 L432,254" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M346,334 L234,334 L234,254" marker-end="url(#hld-edge-a)"/>
+<path class="edge" d="M564,334 L518,334" marker-end="url(#hld-edge-a)"/>
+<rect class="node ext" x="16" y="64" width="110" height="60" rx="6"/>
+<text x="71" y="90" text-anchor="middle">clients</text>
+<text class="sub" x="71" y="106" text-anchor="middle">lab · tunnel</text>
+<rect class="node hook" x="160" y="64" width="124" height="60" rx="6"/>
+<text x="222" y="90" text-anchor="middle">XDP shield</text>
+<text class="sub" x="222" y="106" text-anchor="middle">driver hook</text>
+<rect class="node box" x="320" y="50" width="204" height="88" rx="6"/>
+<text x="422" y="82" text-anchor="middle">mini-edge · Pingora</text>
+<text class="sub" x="422" y="98" text-anchor="middle">rate limit → WAF</text>
+<text class="sub" x="422" y="114" text-anchor="middle">→ route → proxy</text>
+<rect class="node box" x="568" y="64" width="176" height="60" rx="6"/>
+<text x="656" y="90" text-anchor="middle">upstream apps</text>
+<text class="sub" x="656" y="106" text-anchor="middle">by host + path</text>
+<path class="node store" d="M150,199 a84.0,5 0 0 0 168,0 a84.0,5 0 0 0 -168,0 v50 a84.0,5 0 0 0 168,0 v-50"/>
+<text x="234" y="223" text-anchor="middle">Redis</text>
+<text class="sub" x="234" y="239" text-anchor="middle">rate · strikes</text>
+<path class="node store" d="M346,199 a86.0,5 0 0 0 172,0 a86.0,5 0 0 0 -172,0 v50 a86.0,5 0 0 0 172,0 v-50"/>
+<text x="432" y="223" text-anchor="middle">Postgres</text>
+<text class="sub" x="432" y="239" text-anchor="middle">routes · WAF rules</text>
+<path class="node store" d="M564,199 a90.0,5 0 0 0 180,0 a90.0,5 0 0 0 -180,0 v50 a90.0,5 0 0 0 180,0 v-50"/>
+<text x="654" y="223" text-anchor="middle">ClickHouse</text>
+<text class="sub" x="654" y="239" text-anchor="middle">request log</text>
+<rect class="node box" x="346" y="306" width="172" height="56" rx="6"/>
+<text x="432" y="330" text-anchor="middle">admin API</text>
+<text class="sub" x="432" y="346" text-anchor="middle">(axum)</text>
+<rect class="node ext" x="564" y="306" width="180" height="56" rx="6"/>
+<text x="654" y="330" text-anchor="middle">console</text>
+<text class="sub" x="654" y="346" text-anchor="middle">operator</text>
+<rect class="lblbg" x="126" y="85" width="33" height="13" rx="3"/>
+<text class="lbl" x="143" y="95" text-anchor="middle">HTTP</text>
+<rect class="lblbg" x="526" y="85" width="40" height="13" rx="3"/>
+<text class="lbl" x="546" y="95" text-anchor="middle">proxy</text>
+<rect class="lblbg" x="204" y="15" width="166" height="13" rx="3"/>
+<text class="lbl" x="286" y="25" text-anchor="middle">escalate repeat offenders</text>
+<rect class="lblbg" x="239" y="157" width="96" height="13" rx="3"/>
+<text class="lbl" x="287" y="167" text-anchor="middle">count · strike</text>
+<rect class="lblbg" x="378" y="171" width="109" height="13" rx="3"/>
+<text class="lbl" x="432" y="181" text-anchor="middle">reload on change</text>
+<rect class="lblbg" x="524" y="157" width="109" height="13" rx="3"/>
+<text class="lbl" x="579" y="167" text-anchor="middle">log each request</text>
+<rect class="lblbg" x="412" y="271" width="40" height="13" rx="3"/>
+<text class="lbl" x="432" y="281" text-anchor="middle">write</text>
+<rect class="lblbg" x="248" y="325" width="84" height="13" rx="3"/>
+<text class="lbl" x="290" y="335" text-anchor="middle">bump version</text>
+</svg>
+<figcaption>High-level design. Cheap filtering low in the stack (XDP), smart filtering in the proxy. Config lives in Postgres and reaches the edge within a second, without a restart.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
 
         <h2>What it does</h2>
         <p>Every request goes through this, in order:</p>

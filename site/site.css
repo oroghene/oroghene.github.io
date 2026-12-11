@@ -113,6 +113,27 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .article .body table { width: 100%; border-collapse: collapse; margin: 1.4em 0; font-size: .95rem; }
 .article .body th, .article .body td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; }
 .article .body th { color: var(--soft); font-weight: 700; }
+.article .body figure.hld { margin: 1.6em 0 2.2em; overflow-x: auto; }
+.hld svg { display: block; width: 100%; min-width: 620px; height: auto; font-family: "Courier Prime", Courier, monospace; }
+.hld text { fill: var(--ink); font-size: 12px; }
+.hld text.sub { fill: var(--soft); font-size: 11px; }
+.hld .node { fill: var(--bg); stroke: var(--ink); stroke-width: 1.2; }
+.hld .store { fill: color-mix(in srgb, var(--pass) 9%, var(--bg)); stroke: var(--pass); }
+.hld .hook { fill: color-mix(in srgb, var(--drop) 9%, var(--bg)); stroke: var(--drop); }
+.hld .ext { stroke: var(--soft); stroke-dasharray: 4 3; }
+.hld .grp { fill: none; stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 6 4; }
+.hld .gt { fill: var(--soft); font-size: 11px; }
+.hld .edge { fill: none; stroke: var(--soft); stroke-width: 1.2; }
+.hld .edge.dash { stroke-dasharray: 5 4; }
+.hld .ah { fill: var(--soft); }
+.hld .lblbg { fill: var(--bg); }
+.hld .lbl { fill: var(--soft); font-size: 10.5px; }
+.hld-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: .4em; font-size: .85rem; }
+.hld-key { display: inline-flex; align-items: center; gap: 6px; }
+.hld-key i { width: 14px; height: 10px; border-radius: 3px; border: 1.5px solid var(--ink); }
+.hld-key .k-store { border-color: var(--pass); background: color-mix(in srgb, var(--pass) 15%, transparent); }
+.hld-key .k-hook { border-color: var(--drop); background: color-mix(in srgb, var(--drop) 15%, transparent); }
+.hld-key .k-ext { border-color: var(--soft); border-style: dashed; }
 
 @media (max-width: 760px) {
   .hero { padding-left: 15vw; }
