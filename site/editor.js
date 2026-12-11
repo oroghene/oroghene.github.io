@@ -36,7 +36,26 @@
   var params = new URLSearchParams(location.search);
   var token = null;
   try { token = localStorage.getItem(CFG.tokenKey); } catch (e) {}
-  if (!token && !params.has('edit')) return; // readers: nothing to do
+
+  // An Edit button in the header, next to the theme toggle. Without a token it
+  // reloads the post with ?edit, which asks for one; with a token it starts editing.
+  var headerBtn = null, themeBtn = document.getElementById('theme');
+  if (themeBtn && themeBtn.parentNode.classList.contains('top')) {
+    headerBtn = document.createElement('button');
+    headerBtn.type = 'button';
+    headerBtn.textContent = 'Edit';
+    headerBtn.title = 'Edit this post (owner only)';
+    var group = document.createElement('div');
+    group.className = 'top-actions';
+    group.style.cssText = 'display:flex;gap:6px 24px;align-items:center';
+    themeBtn.parentNode.insertBefore(group, themeBtn);
+    group.appendChild(headerBtn);
+    group.appendChild(themeBtn);
+    headerBtn.addEventListener('click', function () {
+      if (!token) { params.set('edit', ''); location.search = params.toString(); }
+    });
+  }
+  if (!token && !params.has('edit')) return; // readers: nothing more to do
 
   // ---------- small helpers ----------
   function h(tag, attrs, kids) {
@@ -477,6 +496,10 @@ mark.bp-cmt.flash{background:color-mix(in srgb,#f5c518 75%,transparent)}\
     localStorage.removeItem(CFG.tokenKey); location.reload();
   } });
   function updateBar() {
+    if (headerBtn) {
+      headerBtn.textContent = editing ? 'Editing' : 'Edit';
+      headerBtn.setAttribute('aria-pressed', String(editing));
+    }
     bar.innerHTML = '';
     var n = comments.length;
     btnComments.textContent = 'Comments' + (notesLoaded ? ' ' + n : '');
@@ -740,5 +763,10 @@ mark.bp-cmt.flash{background:color-mix(in srgb,#f5c518 75%,transparent)}\
     updateBar();
     loadComments();
   }
+  if (headerBtn) headerBtn.addEventListener('click', function () {
+    if (!token) return;
+    if (editing) btnPublish.focus();
+    else enterEdit();
+  });
   if (token) start(); else setup();
 })();
