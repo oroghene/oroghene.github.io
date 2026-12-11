@@ -29,6 +29,71 @@
       <span class="meta">12 min read · <span class="level" title="Senior: assumes systems depth, e.g. kernel networking or performance work">Senior</span></span>
       <div class="body">
         <p>I wanted a list of side projects that would make me use, together, the tools I keep reading about: Kafka, Redis, PostgreSQL, Grafana, ClickHouse, eBPF and DPDK. So I opened Claude Code in my terminal and asked for one.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 360" role="img" aria-labelledby="hld-netlab-t hld-netlab-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-netlab-t">High-level design: from the kernel to ClickHouse</title><desc id="hld-netlab-d">Packets hit two XDP programs: a flow monitor and a DDoS shield. Their Go agents export flows and sampled drops through Kafka into ClickHouse, shown in Grafana. The shield&#x27;s rules live in Postgres, with Redis as the change doorbell. A packet-path benchmark compares kernel, XDP and DPDK, and a Convex console drives everything through a local bridge.</desc>
+<defs><marker id="hld-netlab-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="8" y="8" width="520" height="344" rx="10"/>
+<text class="gt" x="18" y="24">Linux: Docker Desktop VM or CI runner</text>
+<path class="edge" d="M130,91 L140,91 L140,68 L150,68" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M130,113 L140,113 L140,146 L150,146" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M310,68 L360,68" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M310,146 L360,146" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M230,214 L230,196 L390,196 L390,174" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M435,214 L435,194 L465,194 L465,174" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M510,68 L535,68 L535,57 L560,57" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M510,146 L535,146 L535,85 L560,85" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M652,96 L652,120" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M652,176 L652,200" marker-end="url(#hld-netlab-a)"/>
+<path class="edge" d="M560,314 L490,314" marker-end="url(#hld-netlab-a)"/>
+<rect class="node ext" x="20" y="74" width="110" height="56" rx="6"/>
+<text x="75" y="98" text-anchor="middle">packets</text>
+<text class="sub" x="75" y="114" text-anchor="middle">eth0 · lo</text>
+<rect class="node hook" x="150" y="40" width="160" height="56" rx="6"/>
+<text x="230" y="64" text-anchor="middle">XDP flow monitor</text>
+<text class="sub" x="230" y="80" text-anchor="middle">5-tuple counters</text>
+<rect class="node hook" x="150" y="118" width="160" height="56" rx="6"/>
+<text x="230" y="142" text-anchor="middle">XDP shield</text>
+<text class="sub" x="230" y="158" text-anchor="middle">allow·block·bucket</text>
+<rect class="node box" x="360" y="40" width="150" height="56" rx="6"/>
+<text x="435" y="64" text-anchor="middle">flow agent</text>
+<text class="sub" x="435" y="80" text-anchor="middle">(Go)</text>
+<rect class="node box" x="360" y="118" width="150" height="56" rx="6"/>
+<text x="435" y="142" text-anchor="middle">shield agent</text>
+<text class="sub" x="435" y="158" text-anchor="middle">(Go)</text>
+<path class="node store" d="M150,219 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v44 a80.0,5 0 0 0 160,0 v-44"/>
+<text x="230" y="240" text-anchor="middle">Postgres</text>
+<text class="sub" x="230" y="256" text-anchor="middle">rules (truth)</text>
+<path class="node store" d="M360,219 a75.0,5 0 0 0 150,0 a75.0,5 0 0 0 -150,0 v44 a75.0,5 0 0 0 150,0 v-44"/>
+<text x="435" y="240" text-anchor="middle">Redis</text>
+<text class="sub" x="435" y="256" text-anchor="middle">doorbell</text>
+<rect class="node box" x="20" y="290" width="470" height="48" rx="6"/>
+<text x="255" y="318" text-anchor="middle">packet-path benchmark: kernel · XDP · DPDK reflectors</text>
+<path class="node store" d="M560,45 a92.0,5 0 0 0 184,0 a92.0,5 0 0 0 -184,0 v46 a92.0,5 0 0 0 184,0 v-46"/>
+<text x="652" y="67" text-anchor="middle">Kafka</text>
+<text class="sub" x="652" y="83" text-anchor="middle">flows · drops</text>
+<path class="node store" d="M560,125 a92.0,5 0 0 0 184,0 a92.0,5 0 0 0 -184,0 v46 a92.0,5 0 0 0 184,0 v-46"/>
+<text x="652" y="147" text-anchor="middle">ClickHouse</text>
+<text class="sub" x="652" y="163" text-anchor="middle">Kafka engine → MV</text>
+<rect class="node ext" x="560" y="200" width="184" height="54" rx="6"/>
+<text x="652" y="223" text-anchor="middle">Grafana</text>
+<text class="sub" x="652" y="239" text-anchor="middle">dashboards</text>
+<rect class="node box" x="560" y="284" width="184" height="60" rx="6"/>
+<text x="652" y="310" text-anchor="middle">Convex console</text>
+<text class="sub" x="652" y="326" text-anchor="middle">+ local bridge</text>
+<rect class="lblbg" x="322" y="59" width="27" height="13" rx="3"/>
+<text class="lbl" x="335" y="69" text-anchor="middle">map</text>
+<rect class="lblbg" x="312" y="137" width="46" height="13" rx="3"/>
+<text class="lbl" x="335" y="147" text-anchor="middle">events</text>
+<rect class="lblbg" x="268" y="187" width="65" height="13" rx="3"/>
+<text class="lbl" x="300" y="197" text-anchor="middle">sync maps</text>
+<rect class="lblbg" x="433" y="185" width="33" height="13" rx="3"/>
+<text class="lbl" x="450" y="195" text-anchor="middle">ring</text>
+<rect class="lblbg" x="496" y="305" width="58" height="13" rx="3"/>
+<text class="lbl" x="525" y="315" text-anchor="middle">commands</text>
+</svg>
+<figcaption>High-level design. Two XDP programs on the same packets: one observes, one decides. Postgres is the truth for rules, Redis the doorbell, Kafka → ClickHouse the record.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
 
         <p>About an hour later I had fourteen private GitHub repos. Three of them hold real, working systems, and every one of those three has CI that loads its packet-processing code into a real Linux kernel and pushes traffic through it. By the evening all three were running on my Mac, and I was driving them from a live web app built on Convex. This post covers what got built, what broke, and what I learned about using an agent for systems work.</p>
 

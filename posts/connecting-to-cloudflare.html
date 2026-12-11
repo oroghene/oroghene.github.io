@@ -29,6 +29,57 @@
       <span class="meta">6 min read · <span class="level" title="Junior: no background needed; new ideas are explained as they come up">Junior</span></span>
       <div class="body">
         <p>Until this afternoon, <a href="gatebot-lite.html">gatebot-lite</a> had only ever talked to a fake Cloudflare that I wrote myself. The last thread of the day was making it block things on a real account. It took less code than any other part of the day and taught me the most about doing ops through an agent.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 320" role="img" aria-labelledby="hld-cloudflare-t hld-cloudflare-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-cloudflare-t">High-level design: connecting the lab to Cloudflare</title><desc id="hld-cloudflare-d">On the laptop, Claude Code with the cf CLI (broad login) creates the zone, DNS records, IP list and WAF rule; gatebot-lite uses a narrow token to add and remove list items. The registrar points the domain&#x27;s nameservers at Cloudflare, and a Tunnel later connects a subdomain to mini-edge.</desc>
+<defs><marker id="hld-cloudflare-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="8" y="8" width="280" height="300" rx="10"/>
+<text class="gt" x="18" y="24">My laptop</text>
+<rect class="grp" x="330" y="8" width="422" height="300" rx="10"/>
+<text class="gt" x="340" y="24">Cloudflare account</text>
+<path class="edge" d="M272,62 L346,62" marker-end="url(#hld-cloudflare-a)"/>
+<path class="edge" d="M272,86 L310,86 L310,118 L648,118 L648,136" marker-end="url(#hld-cloudflare-a)"/>
+<path class="edge" d="M272,166 L346,166" marker-end="url(#hld-cloudflare-a)"/>
+<path class="edge" d="M516,166 L556,166" marker-end="url(#hld-cloudflare-a)"/>
+<path class="edge" d="M556,74 L516,74" marker-end="url(#hld-cloudflare-a)"/>
+<path class="edge dash" d="M346,258 L272,258" marker-end="url(#hld-cloudflare-a)"/>
+<rect class="node box" x="22" y="44" width="250" height="60" rx="6"/>
+<text x="147" y="70" text-anchor="middle">Claude Code + cf CLI</text>
+<text class="sub" x="147" y="86" text-anchor="middle">broad login · dry-run</text>
+<rect class="node box" x="22" y="136" width="250" height="60" rx="6"/>
+<text x="147" y="162" text-anchor="middle">gatebot-lite</text>
+<text class="sub" x="147" y="178" text-anchor="middle">narrow token: lists</text>
+<rect class="node ext" x="22" y="230" width="250" height="56" rx="6"/>
+<text x="147" y="254" text-anchor="middle">mini-edge</text>
+<text class="sub" x="147" y="270" text-anchor="middle">(next: via Tunnel)</text>
+<path class="node store" d="M346,49 a85.0,5 0 0 0 170,0 a85.0,5 0 0 0 -170,0 v50 a85.0,5 0 0 0 170,0 v-50"/>
+<text x="431" y="73" text-anchor="middle">zone</text>
+<text class="sub" x="431" y="89" text-anchor="middle">11 DNS records</text>
+<path class="node store" d="M346,141 a85.0,5 0 0 0 170,0 a85.0,5 0 0 0 -170,0 v50 a85.0,5 0 0 0 170,0 v-50"/>
+<text x="431" y="165" text-anchor="middle">IP list</text>
+<text class="sub" x="431" y="181" text-anchor="middle">gatebot_blocklist</text>
+<rect class="node hook" x="556" y="136" width="184" height="60" rx="6"/>
+<text x="648" y="162" text-anchor="middle">WAF custom rule</text>
+<text class="sub" x="648" y="178" text-anchor="middle">ip.src in $list</text>
+<rect class="node ext" x="346" y="230" width="170" height="56" rx="6"/>
+<text x="431" y="254" text-anchor="middle">Tunnel</text>
+<text class="sub" x="431" y="270" text-anchor="middle">edge subdomain</text>
+<rect class="node ext" x="556" y="44" width="184" height="60" rx="6"/>
+<text x="648" y="70" text-anchor="middle">registrar</text>
+<text class="sub" x="648" y="86" text-anchor="middle">nameservers → CF</text>
+<rect class="lblbg" x="274" y="53" width="71" height="13" rx="3"/>
+<text class="lbl" x="309" y="63" text-anchor="middle">zone · DNS</text>
+<rect class="lblbg" x="379" y="109" width="121" height="13" rx="3"/>
+<text class="lbl" x="440" y="119" text-anchor="middle">create list + rule</text>
+<rect class="lblbg" x="274" y="157" width="71" height="13" rx="3"/>
+<text class="lbl" x="309" y="167" text-anchor="middle">edit items</text>
+<rect class="lblbg" x="526" y="65" width="21" height="13" rx="3"/>
+<text class="lbl" x="536" y="75" text-anchor="middle">NS</text>
+<rect class="lblbg" x="277" y="249" width="65" height="13" rx="3"/>
+<text class="lbl" x="309" y="259" text-anchor="middle">connector</text>
+</svg>
+<figcaption>High-level design. The broad login set things up, once, with every write previewed; the long-running service only ever gets a token for the one list it edits.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
 
         <h2>Setting up the tools</h2>
         <p>Cloudflare publishes a setup prompt for coding agents at <code>developers.cloudflare.com/agent-setup/prompt.md</code>. I gave Claude Code the URL and asked it to follow the steps. For Claude Code that meant:</p>
