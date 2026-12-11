@@ -85,6 +85,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .meta .level { padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; cursor: help; }
 .lede:has(+ .levels) { margin-bottom: 20px; }
 .levels { max-width: 860px; margin: 0 0 6vh; color: var(--soft); font-size: .95rem; }
+.levels a { color: var(--pass); text-decoration: underline; text-underline-offset: 3px; }
 .posts time { justify-self: end; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; max-width: 860px; margin: 0 0 14px; }
 .filters[hidden] { display: none; }

@@ -1,0 +1,492 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<channel>
+  <title>Blog — Oroghene Emudainohwo</title>
+  <link>https://oroghene.me/blog.html</link>
+  <atom:link href="https://oroghene.me/feed.xml" rel="self" type="application/rss+xml"/>
+  <description>The thoughts that made it through the filter.</description>
+  <language>en</language>
+  <lastBuildDate>Thu, 10 Dec 2026 12:00:00 +0000</lastBuildDate>
+  <item>
+    <title>Pointing my lab at a real Cloudflare account (and leaking a token)</title>
+    <link>https://oroghene.me/posts/connecting-to-cloudflare.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/connecting-to-cloudflare.html</guid>
+    <pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate>
+    <description>Cloudflare&#x27;s agent setup, a DNS import that found nothing, a PUT that replaces every rule, and why narrow tokens make mistakes cheap.</description>
+    <category>Junior</category>
+    <content:encoded><![CDATA[<p><em>6 min read · Junior. Originally published at <a href="https://oroghene.me/posts/connecting-to-cloudflare.html">oroghene.me</a>.</em></p><p>Until this afternoon, <a href="https://oroghene.me/posts/gatebot-lite.html">gatebot-lite</a> had only ever talked to a fake Cloudflare that I wrote myself. The last thread of the day was making it block things on a real account. It took less code than any other part of the day and taught me the most about doing ops through an agent.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-connecting-to-cloudflare.png" alt="High-level design: connecting the lab to Cloudflare. On the laptop, Claude Code with the cf CLI (broad login) creates the zone, DNS records, IP list and WAF rule; gatebot-lite uses a narrow token to add and remove list items. The registrar points the domain&#x27;s nameservers at Cloudflare, and a Tunnel later connects a subdomain to mini-edge."><figcaption>High-level design. The broad login set things up, once, with every write previewed; the long-running service only ever gets a token for the one list it edits.</figcaption></figure>
+
+        <h2>Setting up the tools</h2>
+        <p>Cloudflare publishes a setup prompt for coding agents at <code>developers.cloudflare.com/agent-setup/prompt.md</code>. I gave Claude Code the URL and asked it to follow the steps. For Claude Code that meant:</p>
+<pre><code>claude plugin marketplace add cloudflare/skills
+claude plugin install cloudflare@cloudflare
+npm install -g cf
+cf auth login</code></pre>
+        <p>The plugin brings Cloudflare's skills (Workers, Durable Objects, the <code>cf</code> CLI and more) and their MCP server. <code>cf</code> is Cloudflare's new CLI for the whole public API. Before installing a global npm package called just <code>cf</code>, the agent checked the registry: repository <code>cloudflare/cf</code>, published by Cloudflare's Workers team. That's worth thirty seconds for any package with a short, squattable name. <code>cf auth login</code> uses a device code: it prints a code, opens the browser, and waits for you to approve.</p>
+        <p>The login is broad. It grants almost every scope on the account: DNS, WAF, Workers, Access, lists and more. Anything run through <code>cf</code> can change the account, so I had the agent preview every write with <code>--dry-run</code> first.</p>
+
+        <h2>Two surprises</h2>
+        <p><strong>The CLI login can't create API tokens.</strong> gatebot needs its own narrow token (just "Account Filter Lists: Edit") so that it never runs with my broad login. But listing or creating tokens through <code>cf</code> returned <code>403 Unauthorized to access requested resource</code>. That's probably the right design: a session that can mint new credentials is a session that can escape its own scope. I made the token in the dashboard.</p>
+        <p><strong>An IP list blocks nothing on its own.</strong> A Cloudflare list only matters when a WAF rule on a <em>domain</em> refers to it, and the account had no domains. So the next step was putting one on Cloudflare.</p>
+
+        <h2>Moving a domain without breaking it</h2>
+        <p>Before touching nameservers, the agent recorded every DNS record the domain had: GitHub Pages' four A records, a <code>www</code> CNAME, five MX records for email forwarding, and an SPF record. That turned out to matter, because Cloudflare's import found <strong>zero</strong> records. If I had switched nameservers straight away, the site and email would both have vanished.</p>
+        <p>It recreated all eleven as DNS-only, not proxied. Putting a GitHub Pages site behind Cloudflare's proxy can break GitHub's certificate renewals, and gatebot only needs a subdomain of its own anyway. It then checked each record against both of Cloudflare's nameservers directly. The first check showed four MX records instead of five, but that was just the last record still propagating; a second check showed all five.</p>
+        <p>Then I changed my mind. I didn't want my real site's domain in a lab experiment, so I used a spare domain instead. Undoing it was one command, <code>cf zones delete</code>, and nothing had changed at the registrar yet, so nothing visible had happened. The spare domain only had a parking page and default email forwarding, so it was the easy case.</p>
+
+        <h2>The list and the rule</h2>
+        <p>The list is one call. The WAF rule goes into the zone's custom-rules phase, and the API for that is a <code>PUT</code> that <strong>replaces every rule in the phase</strong>. So the agent first fetched the phase (a 404 meant there were no rules to lose), then wrote the one rule:</p>
+<pre><code>{"rules": [{
+  "description": "gatebot-lite: block sources gatebot is mitigating",
+  "expression": "ip.src in $gatebot_blocklist",
+  "action": "block"
+}]}</code></pre>
+        <p>The <code>cf</code> CLI is in beta, and it showed. Commands are generated from the API schema, so most of them take a raw <code>--body</code> of JSON rather than friendly flags. Zone-level ruleset commands live under <code>cf rulesets account-rulesets</code>. And <code>-z</code> accepts a domain name, but the dry run showed the name going straight into the URL where the API expects a zone ID. Dry runs earn their keep.</p>
+
+        <h2>The token I leaked</h2>
+        <p>To keep the new token out of the chat, the agent gave me a command that reads it from the clipboard, so the token itself never appears on screen:</p>
+<pre><code>! printf 'CF_API_TOKEN=%s\n' "$(pbpaste)" &gt;&gt; ~/projects/netlab/gatebot-lite/.env</code></pre>
+        <p>I pasted my token over <code>CF_API_TOKEN</code> in that command and ran it. That wrote a broken line to the file, <em>and</em> put the token in the transcript, which was exactly what the command was designed to avoid.</p>
+        <p>The agent noticed without printing the value: it checked the line's shape (same 53 characters on both sides of the <code>=</code>), fixed it, and confirmed the token worked. Then it asked me to roll the token, because a secret that has been in a chat log should be treated as public. I rolled it in the dashboard, and replaced the line with:</p>
+<pre><code>! sed -i '' "s/^CF_API_TOKEN=.*/CF_API_TOKEN=$(pbpaste)/" ~/projects/netlab/gatebot-lite/.env</code></pre>
+        <p>The agent then confirmed the new token was active and that the old one now gets <code>Invalid API Token</code>. The whole thing cost about two minutes, because the token was narrow (one permission on one account) and rolling it was one click. That's the real argument for narrow tokens: not that you won't leak them, but that a leak is cheap.</p>
+
+        <h2>The first real block</h2>
+        <p>With the token in place, gatebot came up in live mode and found the list. For the test I blocked <code>192.0.2.1</code>, an address reserved for documentation, so a mistake couldn't block anyone real. About two seconds later it was on the real Cloudflare list, with the comment <code>gatebot #4 manual</code>. Releasing it in gatebot emptied the list again.</p>
+
+        <h2>What's next</h2>
+        <ul>
+          <li><strong>Nameservers: done.</strong> About twenty minutes after the registrar change, the domain went from "pending" to "active", and public resolvers started returning Cloudflare's nameservers. The WAF rule is now live on a real zone.</li>
+          <li><strong>A real end-to-end test.</strong> Next is a Cloudflare Tunnel from a subdomain to mini-edge on my laptop. Then an attack can be detected locally, added to the list by gatebot, and blocked by Cloudflare, with a Cloudflare block page as the proof.</li>
+          <li><strong>Email.</strong> The registrar's email forwarding may stop once it no longer serves the domain's DNS. If it does, Cloudflare Email Routing can do the same job.</li>
+        </ul>
+
+        <h2>What I took away</h2>
+        <ul>
+          <li><strong>Snapshot before you migrate.</strong> The DNS import found nothing. The only reason that didn't take my site down is that the records were written down first.</li>
+          <li><strong>Read the scope of every write.</strong> "Update the entry point" sounded harmless. It actually meant "replace every rule in this phase".</li>
+          <li><strong>Narrow credentials make mistakes cheap.</strong> I'll make another mistake like the token one. It should cost two minutes again, not a weekend.</li>
+        </ul>]]></content:encoded>
+  </item>
+  <item>
+    <title>gatebot-lite: a robot that blocks attackers so I can sleep</title>
+    <link>https://oroghene.me/posts/gatebot-lite.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/gatebot-lite.html</guid>
+    <pubDate>Thu, 10 Dec 2026 11:59:00 +0000</pubDate>
+    <description>A small Go take on Cloudflare&#x27;s Gatebot, blocking in the kernel and on a Cloudflare list, and the release that re-blocked ten seconds later.</description>
+    <category>Experienced</category>
+    <content:encoded><![CDATA[<p><em>5 min read · Experienced. Originally published at <a href="https://oroghene.me/posts/gatebot-lite.html">oroghene.me</a>.</em></p><p>Cloudflare has a system called <a href="https://blog.cloudflare.com/meet-gatebot-a-bot-that-allows-us-to-sleep/" target="_blank" rel="noopener">Gatebot</a>. It watches traffic across their network, spots attacks, and pushes mitigations without waking anyone up. I built a very small version in Go to sit on top of two things I already had: the <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">XDP DDoS shield</a> and <a href="https://oroghene.me/posts/mini-edge.html">mini-edge</a>.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-gatebot-lite.png" alt="High-level design: gatebot-lite. The XDP shield and mini-edge log to ClickHouse. Every 10 seconds gatebot-lite reads the last 60 seconds, decides, records the mitigation in Postgres, and blocks the source on the shield and on a Cloudflare IP list that a WAF rule refers to."><figcaption>High-level design. One decision, two enforcement points: the shield drops the source in the kernel, and Cloudflare drops it at its edge before it reaches the laptop.</figcaption></figure>
+        <p>Those two each make local decisions: the shield rate-limits one source at a time, and mini-edge refuses one request at a time. Neither steps back to ask <em>who is attacking me right now, and what should I do about it for the next hour?</em> That's gatebot's job.</p>
+
+        <h2>The loop</h2>
+        <p>Every 10 seconds, gatebot reads the last 60 seconds of what the shield and the edge logged in ClickHouse, and looks for three signals:</p>
+        <table>
+          <thead><tr><th>signal</th><th>from</th><th>fires when (defaults)</th></tr></thead>
+          <tbody>
+            <tr><td><code>shield_flood</code></td><td>shield drops</td><td>one source is over its XDP rate limit at an estimated 300+ pps</td></tr>
+            <tr><td><code>shield_prefix</code></td><td>shield drops</td><td>5+ sources in one /24 are over their limit, together 1000+ pps. The whole /24 gets blocked, as Gatebot does.</td></tr>
+            <tr><td><code>edge_abuse</code></td><td>edge requests</td><td>one client got 40 rate-limited responses, or 5 WAF blocks, in a minute</td></tr>
+          </tbody>
+        </table>
+        <p>The shield only <em>samples</em> its drops (1 in 100 by default), so gatebot estimates packets per second as sampled drops × the sample rate ÷ the window. It reads the rate from the shield's own settings rather than assuming it.</p>
+        <p>A mitigation blocks the target in two places at once: on the shield, which drops it in the kernel, and on a <strong>Cloudflare IP list</strong>. A WAF rule on Cloudflare (<code>ip.src in $gatebot_blocklist</code>) then drops the attacker at Cloudflare's edge, before the traffic ever reaches my connection. That second place is the one that matters for a real attack: you can't out-filter a flood that has already filled your pipe.</p>
+
+        <h2>Rules it follows</h2>
+        <ul>
+          <li><strong>Allowlist first.</strong> A target that overlaps any allowlisted CIDR is never blocked, including a /24 that merely <em>contains</em> an allowlisted host.</li>
+          <li><strong>Networks before hosts.</strong> /24 signals are handled first, and addresses inside an active /24 block are "covered" and left alone.</li>
+          <li><strong>Everything expires.</strong> A first offence lasts 5 minutes. Each repeat within 24 hours lasts 4× longer: 5, 20, 80 minutes, capped at a day.</li>
+          <li><strong>Everything is recorded.</strong> Each decision, and each call to the shield and to Cloudflare, goes into an audit trail with its evidence.</li>
+        </ul>
+<pre><code>func ttlFor(s store.Settings, level int) time.Duration {
+	ttl := float64(s.BaseTTLSeconds) * math.Pow(4, float64(level-1))
+	return time.Duration(math.Min(ttl, float64(s.MaxTTLSeconds))) * time.Second
+}</code></pre>
+
+        <h2>The Cloudflare side is asynchronous</h2>
+        <p>Cloudflare's Lists API doesn't add an item when you ask. It starts a <em>bulk operation</em> and gives you an ID, and you poll that ID until it says <code>completed</code>. An account may have only <strong>one</strong> bulk operation pending at a time. So gatebot has exactly one goroutine that talks to Cloudflare. Everything else writes the desired state to Postgres (this address should be on the list, this one shouldn't) and the worker catches the list up, one operation at a time.</p>
+        <p>To build and test all of that without an account, I wrote <code>fake-cloudflare</code>: an in-memory copy of just the endpoints gatebot uses. It keeps the parts that bite: bearer-token auth, list-name rules, operations that complete after a delay, the one-pending-operation limit, and IP validation.</p>
+
+        <h2>Bug 1: releasing an attacker re-blocked it</h2>
+        <p>Testing against a live SYN flood, gatebot estimated about 333 pps from one source, blocked it at the shield and added it to the list. Then I clicked Release. Ten seconds later, gatebot blocked it again, this time at level two, for 20 minutes.</p>
+        <p>The cause is obvious in hindsight. The detector looks at the last 60 seconds, and those 60 seconds still contained the flood from <em>before</em> I released it. So the next pass saw the same evidence and acted on it again. The fix is a cooldown: after a mitigation ends, evidence from before its end doesn't count. The readings table now says so instead of acting:</p>
+<pre><code>cooling down: #2 released, evidence predates it (48s left)</code></pre>
+        <p>There's a test for it now, because it's exactly the kind of bug that comes back.</p>
+
+        <h2>Bug 2: gatebot trusted its own memory</h2>
+        <p>When I restarted the fake Cloudflare, its in-memory list was wiped, and gatebot still believed every item was in place. On a real account the same thing happens if someone deletes an item in the dashboard. Postgres had become the source of truth for something Postgres doesn't own.</p>
+        <p>The fix was a once-a-minute reconcile: read the real list, re-add anything that should be there and isn't, and recreate the list if it's gone. Writing the test for it turned up a race too. The test deleted an item while the worker was still waiting on the operation that added it, so the reconcile ran before the add had finished. Now a missing item goes back to "pending" and is retried.</p>
+
+        <h2>Testing it end to end</h2>
+        <p>The end-to-end test runs against real ClickHouse and Postgres, with the race detector on. It seeds sampled drops for a flooding /24 and a single flooder, and checks:</p>
+        <ul>
+          <li>the /24 and the single flooder are both blocked, and an allowlisted source isn't;</li>
+          <li>the items reach the (fake) Cloudflare list;</li>
+          <li>a manually deleted item gets re-added by the reconcile;</li>
+          <li>a release doesn't re-block, and expiry removes the item;</li>
+          <li>a repeat offender climbs the ladder.</li>
+        </ul>
+        <p>On its first push, CI failed before running anything. The workflow had a step like <code>run: grep -q -- "--- PASS: TestEndToEnd" test.log</code>, and the <code>": "</code> inside the plain YAML string made it invalid YAML. GitHub's only message was "This run likely failed because of a workflow file issue." Parsing the file locally pointed at the exact line and column. A block scalar (<code>run: |</code>) fixed it.</p>
+        <figure>
+          <img src="https://oroghene.me/posts/img/netlab-gatebot.jpg" alt="The Gatebot page of the console: status pills including Cloudflare live, counts of mitigations, a mitigations table with shield rule and Cloudflare state for each, a block-by-hand form, the last detector pass, the audit trail and thresholds." loading="lazy">
+          <figcaption>The Gatebot page. The audit trail shows the first test against a real Cloudflare account, using a documentation address (192.0.2.1) that can't belong to anyone.</figcaption>
+        </figure>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Thresholds, not baselines.</strong> The real Gatebot learns what normal traffic looks like. This one uses fixed thresholds that you tune.</li>
+          <li><strong>Only refused traffic counts.</strong> An attack spread over many sources that each stay <em>under</em> the shield's per-source limit is invisible, because the shield doesn't export passing traffic per source.</li>
+          <li><strong>One instance.</strong> Two gatebots would both act; there's no leader election.</li>
+        </ul>
+        <p>The <a href="https://oroghene.me/posts/connecting-to-cloudflare.html">last post of the day</a> is about pointing it at a real Cloudflare account, and the token I leaked along the way.</p>]]></content:encoded>
+  </item>
+  <item>
+    <title>A tiny Cloudflare edge in Rust, on Pingora</title>
+    <link>https://oroghene.me/posts/mini-edge.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/mini-edge.html</guid>
+    <pubDate>Thu, 10 Dec 2026 11:58:00 +0000</pubDate>
+    <description>A WAF, a Redis rate limiter and hot-reloaded config on Pingora, with repeat offenders handed down to an XDP shield.</description>
+    <category>Experienced</category>
+    <content:encoded><![CDATA[<p><em>5 min read · Experienced. Originally published at <a href="https://oroghene.me/posts/mini-edge.html">oroghene.me</a>.</em></p><p><span style="color: var(--drop);">Yesterday</span>'s post ended with "none of this is in Rust yet". So today I asked which of my projects would be best in Rust, then for ideas that would genuinely be <em>better</em> in Rust, not just rewritten in it. The ones I liked most were modeled on Cloudflare, which runs a lot of Rust at its edge. The pick was <strong>mini-edge</strong>: a small reverse proxy on <a href="https://github.com/cloudflare/pingora" target="_blank" rel="noopener">Pingora</a>, the Rust framework Cloudflare open-sourced after using it to replace NGINX.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-mini-edge.png" alt="High-level design: mini-edge. Clients pass the XDP shield, then mini-edge (Pingora) applies rate limit, WAF and routing before proxying upstream. Redis holds counters, strikes and the config version; Postgres holds routes and rules written by the admin API; every request is logged to ClickHouse. Repeat offenders are escalated to a shield block rule."><figcaption>High-level design. Cheap filtering low in the stack (XDP), smart filtering in the proxy. Config lives in Postgres and reaches the edge within a second, without a restart.</figcaption></figure>
+
+        <h2>What it does</h2>
+        <p>Every request goes through this, in order:</p>
+        <ol>
+          <li><strong>Rate limit.</strong> A per-client, per-second counter in Redis. Over the limit gets a 429.</li>
+          <li><strong>WAF.</strong> Regex rules over the URI, path, query, method, user agent or a header. A <code>block</code> rule returns 403; a <code>log</code> rule only records the hit.</li>
+          <li><strong>Route.</strong> Exact host beats <code>*</code>, then the longest path prefix wins. No route gets a 404.</li>
+          <li><strong>Proxy</strong> to the upstream, adding <code>X-Forwarded-For</code>.</li>
+          <li><strong>Log</strong> the request to ClickHouse: what the edge did, which rule fired, upstream and total time.</li>
+        </ol>
+        <p>Pingora gives you this as a trait with hooks: <code>request_filter</code> can answer the request itself, <code>upstream_peer</code> picks where it goes, and <code>logging</code> runs at the end whatever happened. Most of mini-edge lives in <code>request_filter</code>:</p>
+<pre><code>if s.over_limit(&amp;ctx.client_ip, live.snap.settings.rate_limit_rps).await {
+    ctx.action = 3;
+    s.strike(ctx.client_ip.clone(), 1, "rate limit".into());
+    respond(session, 429, "429 Too Many Requests (mini-edge rate limit)\n".into(),
+            &amp;[("retry-after", "1".into())]).await?;
+    return Ok(true);
+}</code></pre>
+
+        <h2>Escalation: handing clients down to the kernel</h2>
+        <p>The interesting part is what happens to a client that keeps getting refused. Each 429 is one <em>strike</em> and each WAF block is ten. Strikes live in Redis for 60 seconds. At 50, mini-edge claims the client with a <code>SET NX</code> (so only one request escalates it) and calls my <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">XDP DDoS shield</a>'s API to block the address for five minutes.</p>
+        <p>From then on, the client's packets are dropped by XDP in the driver hook. They never reach the kernel's network stack, let alone the Rust proxy. It's the same layering Cloudflare uses: cheap, crude filtering low in the stack, and expensive, smart filtering high up, with the smart layer feeding the cheap one.</p>
+        <p>To test this on a Mac, the lab gets its own Docker bridge network, and the shield attaches XDP to that bridge, so it sees every packet from the lab's "clients" to the edge. Tested live:</p>
+        <ul>
+          <li>A client that tripped the WAF five times was escalated to shield rule #6. After that it got no answer at all, and the shield counted its packets as <code>drop_block</code>.</li>
+          <li>A different client, at the same moment, got a 200 in 9 ms.</li>
+          <li>An <code>ab</code> flood from a third client got 429s, was escalated after 50 strikes, and left 282 rate-limited requests in ClickHouse.</li>
+        </ul>
+
+        <h2>Config that changes without a restart</h2>
+        <p>Routes, WAF rules and limits live in Postgres, behind a small admin API (axum). After every change, the admin API increments <code>edge:config_version</code> in Redis. The edge checks that number every second, and when it moves, it loads the config, compiles the regexes, and swaps the whole thing in atomically with <a href="https://docs.rs/arc-swap" target="_blank" rel="noopener">arc-swap</a>. In-flight requests finish on the old config, new ones get the new one, and nothing waits on a lock. A new WAF rule takes effect in under two seconds. A rule with a bad regex gets a 400 from the admin API and never reaches the edge.</p>
+
+        <h2>What Rust caught</h2>
+        <p>Two of the compile errors were real bugs that Go would have let me write:</p>
+        <ul>
+          <li><strong>A borrow held across an await.</strong> The WAF reads the request through a view that borrows the session. I first held that view across an <code>.await</code>, and the compiler refused, because the future would no longer be <code>Send</code> and Pingora runs handlers across threads. The fix is to decide inside a block, then await afterwards. The comment in the code says exactly that: <em>"the request view borrows the session and can't live across an await."</em></li>
+          <li><strong>Borrowed temporaries in <code>tokio::join!</code>.</strong> The admin dashboard runs several ClickHouse queries at once, and they borrowed strings that died before the futures did. Taking an owned <code>String</code> fixed it.</li>
+        </ul>
+        <p>The ones the compiler couldn't catch came from running it:</p>
+        <ul>
+          <li><strong>ClickHouse returned <code>411 Length Required</code></strong> for queries sent as a URL parameter with an empty POST body. The SQL now goes in the body.</li>
+          <li><strong>Timestamps came back as local-time strings</strong>, which the browser would have read in the wrong time zone. The API returns epoch milliseconds instead.</li>
+          <li><strong>A raw <code>&lt;script&gt;</code> in the URL gets a 400 from Pingora's HTTP parser</strong> before my WAF ever sees it. That's fine, just surprising. The percent-encoded form reaches the WAF and gets the 403.</li>
+          <li><strong>Port collision.</strong> The little forwarder that lets my browser reach the lab took port 8090, which already belonged to the flow monitor's web panel. The console's flow monitor tab went "not reachable" with <code>Unexpected token 'H', "Hostname: "...</code>: it was parsing the test web server's plain-text reply as JSON. It moved to 8095.</li>
+        </ul>
+        <p>A practical note: Pingora pulls in C libraries (zlib-ng, zstd) that need <code>cmake</code> to build, and a Rust build cache is big. With a cache-mounted multi-stage Dockerfile, the final image is about 128 MB on Debian slim.</p>
+        <figure>
+          <img src="https://oroghene.me/posts/img/netlab-edge.jpg" alt="The Edge page of the console: request counts, latency, a chart of requests by outcome over time, rate-limit settings, the WAF rule table, clients escalated to the XDP shield, top clients and recent refusals." loading="lazy">
+          <figcaption>The Edge page with a lab client browsing normally, plus a few WAF hits and one burst over the rate limit.</figcaption>
+        </figure>
+
+        <h2>CI</h2>
+        <p>Unit tests cover route picking, CIDR matching and every WAF rule. The CI job then brings up the whole stack on GitHub's Ubuntu runner, with a stub shield that records what it's asked to block, and checks proxying, the WAF's 403s, hot reload, a flood that gets 429s and escalated, and the request counts in ClickHouse. I read the log rather than trusting the badge: 85 requests rate-limited, 5 WAF blocks, and the stub shield received <code>{"action": "block", "cidr": "10.98.0.210", ...}</code>.</p>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Plain HTTP only.</strong> In production something terminates TLS in front (or Pingora does, with its rustls or BoringSSL feature).</li>
+          <li><strong>Fixed-window rate limiting</strong> allows up to twice the limit across a second boundary. A sliding window or GCRA would be tighter.</li>
+          <li><strong>One upstream per route,</strong> with no health checks or load balancing yet.</li>
+          <li><strong>The WAF is regex-only:</strong> no request bodies and no anomaly scoring.</li>
+        </ul>
+        <p>mini-edge decides about one request at a time. The <a href="https://oroghene.me/posts/gatebot-lite.html">next post</a> is about the thing that looks at all of them at once.</p>]]></content:encoded>
+  </item>
+  <item>
+    <title>Blocking websites for containers by reading their DNS</title>
+    <link>https://oroghene.me/posts/container-firewall.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/container-firewall.html</guid>
+    <pubDate>Thu, 10 Dec 2026 11:57:00 +0000</pubDate>
+    <description>eBPF cgroup hooks that learn a site&#x27;s IPs from DNS answers, the CNAME that hid from my parser, and a fix that never shipped.</description>
+    <category>Senior</category>
+    <content:encoded><![CDATA[<p><em>6 min read · Senior. Originally published at <a href="https://oroghene.me/posts/container-firewall.html">oroghene.me</a>.</em></p><p>Yesterday's <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">fourteen repos</a> left eleven as README-only designs. Today I built one of them: <strong>ebpf-container-firewall</strong>. Add <code>reddit.com</code> to a deny list, and every Docker container on the machine (or just the one you name) gets <code>Operation not permitted</code> when it tries to connect to reddit.com or any of its subdomains. Remove it and access comes back within a second, without restarting anything.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-container-firewall.png" alt="High-level design: ebpf-container-firewall. Postgres holds the deny list; the API writes it and rings Redis; the agent reconciles BPF maps. In the kernel, the ingress hook learns IPs from DNS answers, connect4/sendmsg4 refuse them with EPERM, egress drops open flows, and events flow through a ring buffer to ClickHouse."><figcaption>High-level design. Postgres is the source of truth; the agent keeps the kernel&#x27;s maps in step with it. In the kernel, DNS answers teach the firewall which IPs to refuse.</figcaption></figure>
+
+        <h2>The problem: the kernel doesn't know what a website is</h2>
+        <p>A website is a name. The kernel only sees IP addresses, and a big site's IPs change constantly, across CDNs and round-robin DNS. A static IP blocklist would be wrong within minutes.</p>
+        <p>So the firewall learns the IPs from DNS itself, in the kernel, at the moment the container asks:</p>
+        <ol>
+          <li><strong><code>cgroup_skb/ingress</code></strong> sees every DNS response delivered to a socket inside a container's cgroup. If the question name matches the deny list, it copies every A record in the answer into a <code>denied_ips</code> map. This happens <em>before</em> the application gets the response, so there's no race with the connect that follows.</li>
+          <li><strong><code>cgroup/connect4</code></strong> and <strong><code>cgroup/sendmsg4</code></strong> check the destination of every TCP connect and UDP send (which covers QUIC/HTTP3 too) and return <code>EPERM</code> for a denied IP.</li>
+          <li><strong><code>cgroup_skb/egress</code></strong> drops packets on connections that were already open when you blocked the site.</li>
+        </ol>
+        <p>From inside a container, it looks like this:</p>
+<pre><code>$ docker run --rm alpine wget -T 5 -O /dev/null https://www.reddit.com
+wget: can't connect to remote host (151.101.1.140): Operation not permitted</code></pre>
+        <p>The refusal comes back in about 5 to 25 milliseconds. There's no timeout and no hanging tab, because the connect fails at the syscall.</p>
+
+        <h2>Matching names in the kernel</h2>
+        <p>BPF can't compare strings against a list. Instead, the agent stores a 64-bit hash of each blocked domain in DNS wire format (<code>\x06reddit\x03com\x00</code>). The BPF program hashes every suffix of the queried name that starts at a label boundary, in one backward pass over the bytes:</p>
+<pre><code>h = 0;  for j = len-1 down to i:  h = h * 1099511628211 + name[j]</code></pre>
+        <p>One pass yields the hashes for <code>www.reddit.com</code>, <code>reddit.com</code> and <code>com</code>, and each is one map lookup. That's how subdomains come for free. A Go implementation of the same function has a test that checks the two agree.</p>
+        <p>Getting this past the BPF verifier took three tries:</p>
+        <ul>
+          <li>clang removed a bounds mask it had "proven" unnecessary, and the verifier couldn't follow the proof. <code>barrier_var</code> keeps the mask in.</li>
+          <li>Inlined loops blew up into more than a million verifier states, because every possible name length got explored separately. Splitting the DNS work into BPF <em>global functions</em> fixed it, since the verifier checks each one once, on its own.</li>
+          <li>A <code>continue</code> inside a loop kept two paths alive per iteration. A count-up loop with <code>break</code> keeps one.</li>
+        </ul>
+
+        <h2>The bug: Wikipedia wouldn't block</h2>
+        <p>A global rule for <code>example.com</code> worked straight away. Then I scoped <code>wikipedia.org</code> to one container called <code>victim</code>, and <code>victim</code> kept loading Wikipedia.</p>
+        <p>The ClickHouse event log had the clue. The kernel <em>did</em> match the name: there were <code>dns_match</code> events for <code>victim</code> and <code>wikipedia.org</code>. But each one said it learned <strong>zero</strong> IPs.</p>
+<pre><code>dns_match  victim  0.0.0.0  wikipedia.org  n_ips=0</code></pre>
+        <p><code>en.wikipedia.org</code> isn't an A record. It's a CNAME to <code>dyna.wikimedia.org</code>, and the A record comes after it. My answer-section parser assumed each record's owner name was a two-byte compression pointer, which is true for simple answers like example.com's. For the CNAME chain it wasn't, so the walk gave up after the first record, having learned nothing. The fix was a small global function that skips a name properly, whether it's a pointer or a sequence of labels:</p>
+<pre><code>// Skips a DNS name at off: labels ending in a zero byte or a compression pointer.
+GLOBAL int fw_skip_name(struct __sk_buff *skb, __u32 off)
+{
+	for (int k = 0; k &lt; MAX_NAME / 2; k++) {
+		__u8 b;
+		if (bpf_skb_load_bytes(skb, off, &amp;b, 1))
+			return 0;
+		if (b == 0)
+			return off + 1;
+		if ((b &amp; 0xC0) == 0xC0)
+			return off + 2;
+		if (b &gt; 63)
+			return 0;
+		off += b + 1;
+	}
+	return 0;
+}</code></pre>
+        <p>After that, <code>victim</code> was blocked and a second container, <code>bystander</code>, still loaded Wikipedia. Per-container scoping works because each rule is keyed by cgroup ID, and the agent watches Docker events so a restarted container (which gets a new cgroup) is picked up right away.</p>
+
+        <h2>Same control plane as the shield</h2>
+        <p>The rest reuses the pattern from the DDoS shield: Postgres is the source of truth for the deny list, Redis pub/sub is the doorbell, and the agent reconciles the BPF maps against Postgres on every message and every 30 seconds. Every refusal and every DNS match goes through a ring buffer into ClickHouse, tagged with the container and process. The agent also resolves each blocked domain itself every minute, so IPs get blocked even when a resolver answers a container from cache.</p>
+
+        <h2>Testing it with a real browser</h2>
+        <p>On a Mac, the firewall runs inside Docker Desktop's Linux VM. It blocks sites for containers, not for Safari. To see it in a real browser, I ran a tiny proxy (tinyproxy) <em>in a container</em> and pointed a throwaway Chrome window at it:</p>
+<pre><code>open -na "Google Chrome" --args --proxy-server="http://127.0.0.1:8888" \
+  --user-data-dir=/tmp/fw-test-chrome https://www.reddit.com</code></pre>
+        <p>The proxy makes the real connections, so the firewall applies to them. reddit.com fails with <code>ERR_TUNNEL_CONNECTION_FAILED</code>, github.com loads, and the console lists the refusal under container <code>fw-browser-proxy</code>, process <code>tinyproxy</code>.</p>
+        <figure>
+          <img src="https://oroghene.me/posts/img/netlab-firewall.jpg" alt="The Firewall page of the console: three blocked sites, a chart of refused connections and matched DNS answers over time, a site test showing reddit.com blocked and github.com loaded, and per-site totals." loading="lazy">
+          <figcaption>The console's Firewall page, with a test container trying four sites every few seconds. The spike at the far left is the old agent's own noise, just before the rebuild described below.</figcaption>
+        </figure>
+
+        <h2>The fix that never shipped</h2>
+        <p>One more lesson came up hours later, while taking that screenshot. The chart said the firewall had refused over 4,600 connections in an hour, but the "recent refused connections" table was empty. Every one of those refusals came from the firewall's own agent, pre-resolving blocked domains and trying them.</p>
+        <p>I had fixed exactly that earlier in the day: the commit is called "Don't log the agent's own refused prefetch connections". But the running agent image was built six minutes <em>before</em> that commit, and Docker had crashed twice from a full disk in between, so it was never rebuilt. The code was right and CI was green, but the thing actually running was still the old one. After a rebuild, the agent's noise dropped to zero.</p>
+
+        <h2>Limitations</h2>
+        <ul>
+          <li><strong>Shared IPs.</strong> Once an IP is learned, it's blocked by IP. Other sites on the same CDN address get blocked too, until the domain is unblocked. Checking the TLS SNI would fix that.</li>
+          <li><strong>DNS the kernel can't read.</strong> DNS over HTTPS or TLS, DNS over TCP, <code>/etc/hosts</code> and hard-coded IPs bypass it. Most containers use plain UDP DNS.</li>
+          <li><strong>IPv4 only</strong> for now: no AAAA answers or <code>connect6</code> yet.</li>
+        </ul>
+        <p>Next up for this one: IPv6, an allow-list mode (block everything except listed sites), and an SNI check to stop over-blocking shared CDN addresses.</p>]]></content:encoded>
+  </item>
+  <item>
+    <title>My 2026, Wrapped by Claude</title>
+    <link>https://oroghene.me/posts/2026-wrapped.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/2026-wrapped.html</guid>
+    <pubDate>Thu, 10 Dec 2026 11:56:00 +0000</pubDate>
+    <description>78 conversations, nine system designs, one concept on repeat, and a plot twist, as swipeable story cards.</description>
+    <category>Junior</category>
+    <content:encoded><![CDATA[<p><em>2 min read · Junior. Originally published at <a href="https://oroghene.me/posts/2026-wrapped.html">oroghene.me</a>.</em></p><p>Spotify does a Wrapped every December, so I asked Claude to make one for the work we did together this year. It went back through our chats from June to now and turned them into a deck of swipeable story cards.</p>
+
+        <p><a href="https://oroghene.me/posts/2026-wrapped-cards.html"><strong>Swipe through the cards →</strong></a></p>
+
+        <h2>The numbers</h2>
+        <table>
+          <tr><th>Conversations</th><td>78, since June 9</td></tr>
+          <tr><th>Busiest month</th><td>July, with 23</td></tr>
+          <tr><th>Top genre</th><td>System design (9 systems)</td></tr>
+          <tr><th>On repeat</th><td>Idempotency</td></tr>
+          <tr><th>Top tool</th><td>Union-Find</td></tr>
+          <tr><th>Personality</th><td>The Playbook Architect</td></tr>
+        </table>
+
+        <h2>Top genre: system design</h2>
+        <p>I designed nine systems from scratch: a notification platform, a monitoring and alerting stack, food delivery, food reviews, cinema booking, Instagram, a charity donation service, a fraudster cache, and payment reconciliation. Most started from the same GeeksforGeeks layout and ended with a diagram.</p>
+        <p>The idea I kept coming back to was splitting a system into two planes. Engagement is cheap and eventually consistent. Money is strict and exactly-once. Idempotency, the transactional outbox and the double-entry ledger showed up in almost every design.</p>
+
+        <h2>Readable over clever</h2>
+        <p>July was mostly coding problems: Six Degrees of Collusion with Union-Find, deployment windows with a sweep line, an LRU account scheduler, a bitmap font renderer with RLE, chat billing, and an email scheduler. The card I like most is a diff from that month. More than once I asked for a rewrite just to rename <code>lo, hi, cd</code> to <code>epoch_start, epoch_end, change_date</code>.</p>
+
+        <h2>The plot twist</h2>
+        <p>In the fall, the chats switched from packets to patients. I started on the path from engineering to nursing, and Claude ended up helping me study pathophysiology, microbiology, anatomy and physiology, and nutrition.</p>
+
+        <h2>Side quests</h2>
+        <ul>
+          <li>Working through the LangChain foundations course</li>
+          <li>Researching AI systems that generate games from a prompt</li>
+          <li>Learning what rubric-based benchmarks are</li>
+          <li>Building a todo app for my phone</li>
+          <li>Booting Windows 11 ARM in VirtualBox</li>
+        </ul>
+
+        <h2>The verdict</h2>
+        <p>Claude called me "The Playbook Architect" because I rarely asked for just an answer. I asked for the field manual: color-coded, rehearsable, with the landmines marked. That's fair.</p>
+
+        <p><a href="https://oroghene.me/posts/2026-wrapped-cards.html">See the full Wrapped →</a></p>]]></content:encoded>
+  </item>
+  <item>
+    <title>From the kernel to ClickHouse in one afternoon</title>
+    <link>https://oroghene.me/posts/kernel-to-clickhouse.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/kernel-to-clickhouse.html</guid>
+    <pubDate>Wed, 09 Dec 2026 11:55:00 +0000</pubDate>
+    <description>Fourteen repos, three working systems (XDP, DPDK, Kafka, ClickHouse), and a test that passed for the wrong reason.</description>
+    <category>Senior</category>
+    <content:encoded><![CDATA[<p><em>12 min read · Senior. Originally published at <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">oroghene.me</a>.</em></p><p>I wanted a list of side projects that would make me use, together, the tools I keep reading about: Kafka, Redis, PostgreSQL, Grafana, ClickHouse, eBPF and DPDK. So I opened Claude Code in my terminal and asked for one.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-kernel-to-clickhouse.png" alt="High-level design: from the kernel to ClickHouse. Packets hit two XDP programs: a flow monitor and a DDoS shield. Their Go agents export flows and sampled drops through Kafka into ClickHouse, shown in Grafana. The shield&#x27;s rules live in Postgres, with Redis as the change doorbell. A packet-path benchmark compares kernel, XDP and DPDK, and a Convex console drives everything through a local bridge."><figcaption>High-level design. Two XDP programs on the same packets: one observes, one decides. Postgres is the truth for rules, Redis the doorbell, Kafka → ClickHouse the record.</figcaption></figure>
+
+        <p>About an hour later I had fourteen private GitHub repos. Three of them hold real, working systems, and every one of those three has CI that loads its packet-processing code into a real Linux kernel and pushes traffic through it. By the evening all three were running on my Mac, and I was driving them from a live web app built on Convex. This post covers what got built, what broke, and what I learned about using an agent for systems work.</p>
+
+        <h2>The list</h2>
+        <p>The ideas ranged from data plumbing to kernel networking:</p>
+        <ul>
+          <li><strong>Observability and networking:</strong> an XDP flow monitor, a Postgres query profiler built on eBPF uprobes, a Redis hot-key detector, a small Datadog, a DDoS mitigation box, line-rate packet capture with DPDK, and a kernel vs. XDP vs. DPDK benchmark.</li>
+          <li><strong>Data engineering:</strong> Postgres change data capture into ClickHouse, a real-time leaderboard, streaming fraud detection, a distributed rate limiter, and self-hosted product analytics.</li>
+          <li><strong>Security:</strong> a runtime security monitor (a small Falco) and a per-container eBPF firewall.</li>
+        </ul>
+        <p>I asked for a repo per idea, then for three of them to actually be built: the <strong>flow monitor</strong>, the <strong>DDoS shield</strong>, and (halfway through, because I got greedy) the <strong>packet-path benchmark</strong>. The other eleven got a README with an architecture sketch and a milestone checklist. That turns them into a backlog rather than a graveyard.</p>
+
+        <h2>The catch: I'm on a Mac</h2>
+        <p>eBPF and DPDK only run on Linux. My laptop doesn't have Docker installed, and Apple's clang can't even compile to the BPF target. So the agent couldn't run anything it wrote locally.</p>
+        <p>Its answer was to make GitHub Actions the lab. Ubuntu runners give you <code>sudo</code> and a real kernel, which is enough to:</p>
+        <ul>
+          <li>compile the BPF C with clang,</li>
+          <li>load the program through the <strong>kernel verifier</strong> (each agent has a <code>-verify-only</code> flag for exactly this),</li>
+          <li>attach it to the loopback interface and push real packets through it.</li>
+        </ul>
+        <p>The Go code still compiles locally with <code>GOOS=linux</code>, so type errors surface before anything gets pushed. This was the most useful idea of the session. "It compiles" and "the verifier accepts it and it counts my pings" are very different claims.</p>
+
+        <h2>1. ebpf-flow-monitor</h2>
+        <p>This is a small, homemade NetFlow. An XDP program parses Ethernet, IPv4/IPv6 and TCP/UDP headers, then bumps a counter in an LRU hash map keyed by the 5-tuple. It always returns <code>XDP_PASS</code>, so it observes traffic and never changes it.</p>
+<pre><code>struct flow_val *v = bpf_map_lookup_elem(&amp;flows, &amp;key);
+if (v) {
+    __sync_fetch_and_add(&amp;v-&gt;packets, 1);
+    __sync_fetch_and_add(&amp;v-&gt;bytes, len);
+    v-&gt;last_seen_ns = now;
+} else {
+    struct flow_val nv = { 1, len, now, now };
+    bpf_map_update_elem(&amp;flows, &amp;key, &amp;nv, BPF_NOEXIST);
+}</code></pre>
+        <p>A Go agent built on <code>cilium/ebpf</code> reads the map every five seconds and sends <em>deltas</em> to Kafka. One detail I liked: LRU maps evict entries, so a flow can disappear and come back with its counters reset. The agent compares each flow's <code>first_seen</code> timestamp with the previous read to tell "same flow, more packets" apart from "new flow, same key".</p>
+        <p>On the other side, ClickHouse reads the topic with its Kafka table engine. A materialized view moves rows into a MergeTree table with a 7-day TTL, and Grafana shows throughput, top talkers, top conversations and protocol mix.</p>
+        <p>CI attaches the program to <code>lo</code>, pings localhost five times and checks the output for exactly this:</p>
+<pre><code>{"src_ip":"127.0.0.1","dst_ip":"127.0.0.1","proto":1,"packets":10,"bytes":980}</code></pre>
+        <p>That's ten packets: five echo requests plus five replies.</p>
+
+        <h2>2. xdp-ddos-shield</h2>
+        <p>This is the one I'm proudest of. Every packet goes through this decision order in XDP, before the kernel network stack sees it:</p>
+        <ol>
+          <li>Does the source match the <strong>allowlist</strong> (longest-prefix-match trie)? Pass it.</li>
+          <li>Does it match the <strong>blocklist</strong>? Drop it. The map value is the Postgres rule ID, so every drop can be traced to a rule.</li>
+          <li>Is the source over its per-IP <strong>token bucket</strong>? Drop it.</li>
+        </ol>
+        <p>The token bucket lives entirely in the kernel and uses fixed-point math, with tokens counted in packet-nanoseconds. Refilling is then just <code>elapsed_ns × pps_limit</code>, and a packet costs 10<sup>9</sup> tokens. No floats and no division, which the BPF verifier appreciates.</p>
+        <p>The control plane is the part I'll reuse everywhere. <strong>Postgres is the source of truth</strong> for rules and settings. <strong>Redis is just a doorbell</strong>: after every change the API publishes to a channel, and the agent reacts by syncing the BPF maps with Postgres, deleting stale keys and inserting missing ones. Because the sync rebuilds everything from Postgres, a missed message costs nothing. A 30-second timer also runs the sync and handles rule expiry for free.</p>
+        <p>Dropped packets are sampled into a BPF ring buffer, then sent through Kafka into ClickHouse for forensics. The integration test in CI runs real Postgres and Redis service containers, and it checks:</p>
+        <ul>
+          <li>allowlisted pings succeed,</li>
+          <li>a blocklist rule added through the REST API takes a host to <strong>100% packet loss</strong>,</li>
+          <li>deleting that rule restores traffic <em>live</em>, over Redis, without restarting anything,</li>
+          <li>a ping flood gets rate-limited (26 of 517 packets made it through).</li>
+        </ul>
+
+        <h3>The bug that passed</h3>
+        <p>The first CI run was green, and one step was green for the wrong reason. The rate-limit check pulled the loss percentage out of ping's output with <code>\d+(?=% packet loss)</code>. Ping printed <code>94.971%</code>, so the regex captured <strong>971</strong>, and "971 ≥ 50" passed. The shield really was working, but the test would also have passed with 0.971% loss.</p>
+        <p>I only caught it because I read the actual CI log rather than the green check mark. It took a one-line fix. The lesson costs a lot more if you learn it in production: <strong>a passing test only tells you something if you know why it passed.</strong></p>
+
+        <h2>3. packet-path-benchmark</h2>
+        <p>Same workload, three implementations: a UDP "reflector" that swaps the MAC, IP and port fields and sends the packet straight back.</p>
+        <ul>
+          <li><strong>kernel:</strong> a normal socket with <code>recvmmsg</code>/<code>sendmmsg</code> batching.</li>
+          <li><strong>XDP:</strong> rewrite the headers in the driver hook and return <code>XDP_TX</code>. The packet never reaches the network stack.</li>
+          <li><strong>DPDK:</strong> a poll-mode driver owns the port, and one core busy-polls <code>rx_burst → swap → tx_burst</code>.</li>
+        </ul>
+        <p>A C load generator stamps every packet with a sequence number and a send time, then records the round-trip time of each reply in a 1µs histogram.</p>
+        <p>Two details I hadn't thought about:</p>
+        <ul>
+          <li><strong>You don't have to recompute checksums when you swap source and destination.</strong> IPv4 and UDP checksums are one's-complement sums, and addition doesn't care about order. Swapping fields leaves both checksums valid.</li>
+          <li><strong>veth checksum offload will silently eat your reflected packets.</strong> Packets crossing a veth pair can carry a "checksum to be filled in later" marker. Once XDP or DPDK bounces them back, nobody fills it in, and the receiving kernel throws them away. The benchmark script turns offload off on both ends with <code>ethtool -K veth tx off</code>.</li>
+        </ul>
+        <p>CI builds all three on Ubuntu 24.04 (DPDK runs with <code>--no-huge</code> and the <code>af_packet</code> driver on a veth) and runs a short benchmark:</p>
+        <table>
+          <thead><tr><th>impl</th><th>offered</th><th>loss</th><th>p50 RTT</th><th>p99 RTT</th></tr></thead>
+          <tbody>
+            <tr><td>kernel</td><td>5k pps</td><td>0%</td><td>31.5µs</td><td>47.5µs</td></tr>
+            <tr><td>XDP (generic)</td><td>5k pps</td><td>0%</td><td>15.5µs</td><td>29.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>5k pps</td><td>0%</td><td>19.5µs</td><td>65.5µs</td></tr>
+          </tbody>
+        </table>
+        <p>XDP halves the kernel path's median latency even in generic mode. DPDK looks worse than it really is here, because running it on a veth through <code>af_packet</code> brings the kernel back into the path you were trying to skip. The real comparison needs two machines and a NIC bound to <code>vfio-pci</code>, and that's next on my list. The README covers that setup and the caveat that DPDK busy-polls a core at 100% even when idle. Reporting pps per core is fairer than raw pps.</p>
+
+        <h2>Part two: running it for real</h2>
+        <p>CI proved the kernel code worked. It didn't prove the whole pipeline did: Kafka to ClickHouse to Grafana had never run. So I installed Docker Desktop and asked for the flow monitor to come up.</p>
+        <p>Docker Desktop on a Mac runs containers inside a small Linux VM. Here it was LinuxKit with kernel 7.0.14. A container started with <code>network_mode: host</code> and <code>privileged</code> gets that VM's network and enough privileges to load BPF. The VM's <code>eth0</code> carries every container's internet traffic, and XDP attaches to it in generic mode. So the flow monitor came up watching the VM's own traffic, image pulls included. The whole pipeline worked on the first <code>docker compose up</code>, apart from a missing CA bundle in one image.</p>
+        <p>The DDoS shield taught me something about where it was running. The VM's <code>eth0</code> also carries Docker's own gateway traffic, so the per-source rate limiter promptly throttled image pulls. The fix was an allow rule for the VM's network, <code>192.168.65.0/24</code>. Its seed comment says to delete it on a real host.</p>
+
+        <h3>A web app to drive it</h3>
+        <p>Grafana is good for watching, but I wanted to <em>control</em> things: pause the agent, add a block rule, launch a benchmark. So I asked for a web app on <a href="https://convex.dev" target="_blank" rel="noopener">Convex</a>, and got one console with a page per system.</p>
+        <p>Convex runs in the cloud and can't reach <code>localhost</code>. The answer is a small <strong>bridge</strong>: a Node process on my machine that sits between Convex and the stacks' local HTTP APIs. The browser only ever talks to Convex. Convex handles two kinds of change differently:</p>
+        <ul>
+          <li><strong>Desired state</strong> is for settings that should stay put: the agent's export interval, the shield's pps limit. The browser writes it to a Convex table. The bridge subscribes to that table and keeps the stack matching it, even across restarts. It's the same pattern as the shield's Postgres → BPF map sync, one level up.</li>
+          <li><strong>Commands</strong> are for one-off actions: add a rule, send pings, run a benchmark. Each is a row that moves from <code>queued</code> to <code>running</code> to <code>done</code>. The bridge appends its output to the row once a second, so the browser shows the log live.</li>
+        </ul>
+        <p>Both directions are subscriptions, so there's no polling against Convex. To keep usage low, the bridge pushes dashboard snapshots every 5 seconds while a console tab is open, and every 60 seconds otherwise. Clicking "block 1.1.1.1" and then "Send" in the browser travels Convex → bridge → REST API → Postgres → Redis → agent → kernel map. The pings came back with 100% loss a few seconds after the click.</p>
+        <figure>
+          <img src="https://oroghene.me/posts/img/netlab-shield.jpg" alt="The DDoS shield page: packets per second by verdict, shield settings, a rules table with a block rule for 1.1.1.1, and a traffic generator showing 200 pings sent and 0 received." loading="lazy">
+          <figcaption>The shield page right after blocking 1.1.1.1 from the browser: 200 pings sent, 0 received.</figcaption>
+        </figure>
+
+        <h3>Benchmarks from a browser</h3>
+        <p>The benchmark got a privileged <em>runner</em> container with its own network namespace, so it never touches the host's interfaces. It runs the same script as CI on request. Launching a run from the console and pushing each implementation as fast as it would go gave this, inside Docker Desktop's VM on an Apple Silicon laptop:</p>
+        <table>
+          <thead><tr><th>impl</th><th>offered</th><th>replies</th><th>loss</th><th>p50 RTT</th><th>p99 RTT</th></tr></thead>
+          <tbody>
+            <tr><td>kernel</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>57.5µs</td><td>294.5µs</td></tr>
+            <tr><td>XDP (generic)</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>31.5µs</td><td>55.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>10k pps</td><td>10k pps</td><td>0%</td><td>25.5µs</td><td>129.5µs</td></tr>
+            <tr><td>kernel</td><td>max</td><td>432k pps</td><td>17.8%</td><td>16.5ms</td><td>35.2ms</td></tr>
+            <tr><td>XDP (generic)</td><td>max</td><td>391k pps</td><td>0%</td><td>46.5µs</td><td>217.5µs</td></tr>
+            <tr><td>DPDK (af_packet)</td><td>max</td><td>400k pps</td><td>0.015%</td><td>50.5µs</td><td>266.5µs</td></tr>
+          </tbody>
+        </table>
+        <p>At full speed the three reply at roughly the same rate, because the load generator on the other end of the veth is the real ceiling. What happens to latency is very different. The kernel path's queues fill up: median RTT jumps from 58µs to <strong>16.5ms</strong> and almost a fifth of packets are lost. XDP and DPDK stay around 50µs with essentially no loss. The usual caveats apply, now with a VM on top: a veth inside a laptop VM says something about the software path, not about NICs.</p>
+        <figure>
+          <img src="https://oroghene.me/posts/img/netlab-bench.jpg" alt="The benchmark page: a launch form, a live run log, and bar charts comparing reply rate, median RTT, p99 RTT and loss for kernel, XDP and DPDK at four offered rates." loading="lazy">
+          <figcaption>A run launched from the browser, with its log streamed back through Convex.</figcaption>
+        </figure>
+
+        <h3>The disk filled up</h3>
+        <p>Halfway through, my laptop got down to 192 MB free. Docker image builds, an npm cache I had never cleaned (8 GB) and Go's build cache had quietly filled it, and Docker Desktop crashed mid-build. Clearing the caches and Docker's build cache got back about 15 GB, and all the ClickHouse data survived the crash. It's an unglamorous lesson, but container builds with clang and DPDK are heavy. Check <code>df -h</code> before you start, not after Docker dies.</p>
+
+        <h2>What I took away</h2>
+        <ul>
+          <li><strong>Agents are great at plumbing.</strong> Docker Compose files, ClickHouse Kafka-engine schemas, Grafana provisioning and Makefiles used to eat whole evenings. Handing that off left me free to read the interesting parts: the verifier-friendly parsing, the token bucket, the reconcile loop.</li>
+          <li><strong>Make claims checkable.</strong> The best decision was to make the kernel verifier and real packets part of CI. Without that, three repos of eBPF code written on a Mac would just be a plausible-looking pile of text.</li>
+          <li><strong>Read the evidence, not the badge.</strong> The 971% bug sat behind a green check.</li>
+          <li><strong>Be honest about what's untested, then go test it.</strong> In the morning, the Compose stacks (Kafka → ClickHouse → Grafana) had never run end to end. By the evening they had, and running them for real turned up bugs CI never would: the rate limiter throttling Docker's own gateway, a missing CA bundle, and a ping flag that kept sending past its count.</li>
+          <li><strong>Desired state beats imperative calls.</strong> The same reconcile pattern showed up twice: Postgres to BPF maps, and Convex to the local stacks. In both cases a missed message or a restart costs nothing, because the next sync fixes it.</li>
+        </ul>
+
+        <h2>Next</h2>
+        <p>None of this is in Rust yet. Everything userspace is Go or C, and the BPF programs are C. The plan is to port the flow monitor to <a href="https://aya-rs.dev" target="_blank" rel="noopener">Aya</a> so the kernel side and the userspace side are both in Rust. The existing CI makes it easy to check that the port behaves the same. After that: run the benchmark on real NICs, add AF_XDP as a fourth contestant, and give the console the remaining eleven projects as they get built.</p>
+        <p>If you're building something similar, or you have opinions about token buckets in BPF, <a href="mailto:oemudainohwo@gmail.com">I'd love to hear from you</a>.</p>]]></content:encoded>
+  </item>
+</channel>
+</rss>

@@ -2,6 +2,7 @@
 """Generate theme-aware inline SVG high-level design diagrams for the blog posts.
 
 Usage: python3 tools/hld.py .   (from the repo root; re-running replaces each post's diagram)
+Then: node tools/export-diagrams.mjs   (refreshes the PNG copies used by the RSS feed)
 """
 import html, re, sys
 

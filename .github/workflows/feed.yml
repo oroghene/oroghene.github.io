@@ -1,0 +1,47 @@
+name: feed
+
+# Rebuild feed.xml whenever posts or the blog list change, including edits
+# published from the in-browser editor.
+on:
+  push:
+    branches: [main]
+    paths: ["blog.html", "posts/**", "tools/feed.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build feed.xml
+        run: python3 tools/feed.py
+      - name: Check it is valid XML
+        run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('feed.xml')"
+      - name: Commit if changed
+        id: commit
+        run: |
+          if git diff --quiet -- feed.xml; then
+            echo "feed.xml unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add feed.xml
+          git commit -m "Update feed.xml"
+          git pull --rebase origin main
+          git push
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      # Pushes made with GITHUB_TOKEN don't always start a Pages build, so ask for one.
+      - name: Rebuild GitHub Pages
+        if: steps.commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds" || echo "Pages build request failed; it will build on the next push"
