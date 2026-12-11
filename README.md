@@ -86,4 +86,4 @@ The `feed` workflow rebuilds it on every push to `main` that touches `blog.html`
 - **Import the feed:** give Substack's importer `https://oroghene.me/feed.xml`. Check an imported post before sending.
 - **Or copy by hand:** copy a post from the site and drag in its `posts/img/hld-<post>.png`.
 
-Either way, oroghene.me stays the original.
+Either way, oroghene.me stays the original. The Substack publication is [oroghenee.substack.com](https://oroghenee.substack.com/); it's linked from the home page, the blog page and the end of every post.
