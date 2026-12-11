@@ -28,10 +28,11 @@
   ];
 
   var body = document.querySelector('.article .body');
-  var pathMatch = location.pathname.match(/posts\/[^\/]+\.html$/);
+  // GitHub Pages serves a post at /posts/x.html and at /posts/x, so accept both.
+  var pathMatch = location.pathname.match(/posts\/([^\/]+?)(?:\.html)?\/?$/);
   if (!body || !pathMatch) return;
-  var postPath = pathMatch[0];
-  var slug = postPath.replace(/^posts\//, '').replace(/\.html$/, '');
+  var slug = decodeURIComponent(pathMatch[1]);
+  var postPath = 'posts/' + slug + '.html';
   var params = new URLSearchParams(location.search);
   var token = null;
   try { token = localStorage.getItem(CFG.tokenKey); } catch (e) {}
