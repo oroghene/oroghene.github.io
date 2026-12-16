@@ -240,8 +240,36 @@ def netlab():
     return d, "High-level design. Two XDP programs on the same packets: one observes, one decides. Postgres is the truth for rules, Redis the doorbell, Kafka → ClickHouse the record."
 
 
+def bridge():
+    d = D("bridge", "High-level design: scrubber metrics bridge",
+          "The monitor on each scrubbing host writes the same message to three SQS queues. The two existing queues feed the existing consumers. The third feeds the bridge, which publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.",
+          760, 380)
+    d.node("mon", 16, 150, 124, 76, "monitor\nper host\nevery 15 s", "hook")
+    d.node("sq", 220, 22, 132, 50, "shield queue", "store")
+    d.node("mq", 220, 108, 132, 50, "mit-region\nqueue", "store")
+    d.node("bq", 220, 234, 132, 56, "bridge queue\nretry after 30 s", "store")
+    d.node("dlq", 220, 330, 132, 44, "DLQ", "store")
+    d.node("old", 400, 56, 150, 64, "existing\nconsumers", "ext")
+    d.node("br", 400, 226, 150, 72, "bridge (Go)\ndecode · classify\npublish, then ack")
+    d.node("g", 610, 16, 140, 52, "Grafana\n+ netflow join", "ext")
+    d.node("ch", 610, 100, 140, 72, "ClickHouse\ndedup tables", "store")
+    d.node("k", 610, 226, 140, 72, "Kafka\n5 protobuf topics", "store")
+    d.edge("mon.r2", "sq.l", "awaited", via=[(188, 165), (188, 47)], lpos=(188, 90))
+    d.edge("mon.r4", "mq.l", via=[(188, 180), (188, 133)])
+    d.edge("mon.r8", "bq.l", "async", dashed=True, via=[(188, 211), (188, 262)], lpos=(188, 238))
+    d.edge("sq.r", "old.l3")
+    d.edge("mq.r", "old.l7")
+    d.edge("bq.r", "br.l5", "poll")
+    d.edge("bq.b", "dlq.t", "5 failed receives")
+    d.edge("br.r5", "k.l5")
+    d.edge("k.t", "ch.b", "Kafka engine")
+    d.edge("ch.t", "g.b")
+    return d, "High-level design. The existing path is untouched: the monitor's third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it."
+
+
 POSTS = {"container-firewall": firewall, "mini-edge": edge, "gatebot-lite": gatebot,
-         "connecting-to-cloudflare": cloudflare, "kernel-to-clickhouse": netlab}
+         "connecting-to-cloudflare": cloudflare, "kernel-to-clickhouse": netlab,
+         "scrubber-metrics-bridge": bridge}
 
 LEGEND = ('<span class="hld-key"><i class="k-box"></i>service</span>'
           '<span class="hld-key"><i class="k-store"></i>data store</span>'

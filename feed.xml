@@ -6,12 +6,215 @@
   <atom:link href="https://oroghene.me/feed.xml" rel="self" type="application/rss+xml"/>
   <description>The thoughts that made it through the filter.</description>
   <language>en</language>
-  <lastBuildDate>Thu, 10 Dec 2026 12:00:00 +0000</lastBuildDate>
+  <lastBuildDate>Wed, 16 Dec 2026 12:00:00 +0000</lastBuildDate>
+  <item>
+    <title>Moving DDoS metrics onto Kafka and ClickHouse without touching the pipeline that already works</title>
+    <link>https://oroghene.me/posts/scrubber-metrics-bridge.html</link>
+    <guid isPermaLink="true">https://oroghene.me/posts/scrubber-metrics-bridge.html</guid>
+    <pubDate>Wed, 16 Dec 2026 12:00:00 +0000</pubDate>
+    <description>Five designs and why the obvious one loses, retries without retry code, dedup in ClickHouse, three bugs found by killing Kafka, and what I&#x27;d do differently.</description>
+    <category>Staff</category>
+    <content:encoded><![CDATA[<p><em>23 min read · Staff. Originally published at <a href="https://oroghene.me/posts/scrubber-metrics-bridge.html">oroghene.me</a>.</em></p><p>DDoS scrubbing hosts sit at the network edge and throw away attack traffic. Every 15 seconds each one reports how much it saw, how much it dropped, and why. Those numbers already flow through a pipeline that people depend on. I wanted the same numbers in Kafka and ClickHouse, next to the netflow data, with seconds of delay instead of minutes, and without changing anything the existing consumers can see. This started as a design document for a real migration. To find out whether the design actually holds, I rebuilt it end to end on my laptop with stand-ins for every managed service, then broke it on purpose until it told me where it was wrong.</p>
+        <figure><img src="https://oroghene.me/posts/img/hld-scrubber-metrics-bridge.png" alt="High-level design: scrubber metrics bridge. The monitor on each scrubbing host writes the same message to three SQS queues. The two existing queues feed the existing consumers. The third feeds the bridge, which publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow."><figcaption>High-level design. The existing path is untouched: the monitor&#x27;s third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it.</figcaption></figure>
+
+        <p>This post is the long version: the starting point, the five designs I compared and why the obvious one loses, every rule the data has to obey, how delivery works without a single line of retry code, three bugs that only appeared when I killed Kafka, and the list of things I would do differently next time. Names are generic and every number comes from my local build, not from any production system.</p>
+
+        <h2>Where the metrics live today</h2>
+        <p>A monitor on each scrubbing host reads the dataplane's counters every 5 seconds, sums three reads into a 15-second window, and writes one message per host to SQS. A message holds one <em>per-target model</em> for every mitigation that host is serving (a mitigation protects one target, say a customer's web frontend). Each model is a flat map of counter names to numbers, plus a map of peak rates per shaper (a shaper is a rate limiter inside a mitigation). The whole batch is JSON, deflate-compressed, then base64-encoded.</p>
+        <p>The existing pipeline takes it from there. It forwards messages to the region that owns each mitigation, writes them into a stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
+        <p>It works. It also has four problems that get worse exactly when they matter:</p>
+        <ul>
+          <li><strong>A throughput ceiling per mitigation.</strong> One shard per mitigation means one shard's write limit per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
+          <li><strong>No correlation.</strong> During an incident, operators look at mitigation metrics in one tool and netflow in another and line them up by hand.</li>
+          <li><strong>Latency.</strong> A 60-second window plus a grace period for late data means about 90 seconds before anyone can see a number, and more when the shards are throttled.</li>
+          <li><strong>Moving parts.</strong> Shard-allocation tables, checkpoints, blob storage, notifications and functions: five things, five ways to fail.</li>
+        </ul>
+        <p>The target is a shared telemetry platform that already exists: Kafka for transport, ClickHouse for storage and SQL, Grafana on top. ClickHouse aggregates at query time, so there is no reason to pre-aggregate anything. Send raw per-host, per-window records and let <code>GROUP BY toStartOfMinute(...)</code> do what the 1-minute windows did.</p>
+
+        <h2>Goals and non-goals</h2>
+        <p>Goals: stream <em>unaggregated</em> records to Kafka, make them joinable with netflow, keep the existing pipeline completely unaffected, and roll out behind a flag that can be turned off in seconds.</p>
+        <p>Non-goals, at least for this phase: replacing the existing pipeline (the rate-splitting consumer still reads its blobs), changing anything on the scrubbing hosts' collection side, and building production dashboards. The non-goals matter as much as the goals. The whole design is shaped by "the old path must keep working, untouched, for a long time".</p>
+
+        <h2>Five places to put the Kafka write</h2>
+        <p>Every option is really the same question: at which point in the existing flow do we tap the data? I compared five.</p>
+        <table>
+          <thead><tr><th></th><th>Tap point</th><th>Raw data?</th><th>Blast radius</th><th>Main cost</th></tr></thead>
+          <tbody>
+            <tr><td>A</td><td>Dual-write inside the existing forwarder</td><td>yes</td><td>few hosts</td><td>shares CPU, memory, dependencies and deploys with the pipeline</td></tr>
+            <tr><td>B</td><td>Kafka producer on every scrubbing host</td><td>yes</td><td>every host</td><td>thousands of producer connections, CPU on hosts that are under attack</td></tr>
+            <tr><td>C</td><td>Hosts write files to object storage; a consumer publishes</td><td>yes</td><td>medium</td><td>file → upload → notification → queue → download: a lot of machinery for a small volume</td></tr>
+            <tr><td>D</td><td>Function on the pipeline's "aggregate ready" notification</td><td><strong>no</strong></td><td>tiny</td><td>still behind the shard bottleneck, still 90 s+</td></tr>
+            <tr><td>E</td><td>Standalone bridge reading its own queue</td><td>yes</td><td>isolated</td><td>one more queue write, one more service</td></tr>
+          </tbody>
+        </table>
+        <p>D is the cheapest and the most tempting, and it solves none of the problems: it reads the pipeline's output, so it inherits the pipeline's latency and its throttling, and it only ever sees 1-minute aggregates. B has the lowest latency but puts a Kafka client, its buffers and its threads on the hosts whose whole job is to survive floods; you do not want garbage-collection pauses on a scrubber during an attack, and every change would roll out to every edge location. C is a proven pattern for very high volumes, and overkill here.</p>
+
+        <h3>Why the obvious answer, A, loses</h3>
+        <p>A looks best on paper. The forwarder already decompresses every message to route it, so adding "and also publish to Kafka" costs almost nothing, there is no new infrastructure, and a prototype existed. The first design I wrote recommended it.</p>
+        <p>The problem is one line of control flow. The forwarder's job is to move a message from one SQS queue to another and then <em>delete the original</em>. The Kafka write happens after that delete. If Kafka is down at that moment, the message is gone: SQS has a single consumer per message, and that consumer already said "done". You can add retries in memory, but they die with the process. To make A safe you would have to reorder the forwarder so it only deletes after both destinations succeed, which couples the existing path's progress to Kafka's health. That is the one thing the goals forbid.</p>
+        <p>There were softer reasons too. The forwarder hosts already ran hot, and adding producers, serialization and five topics to the same JVM made that worse. The Kafka client's dependencies clashed with the pipeline's logging library and needed a hack to load. And every change to the new path would ride the same deploy pipeline as the path people rely on.</p>
+        <p>So the design moved to E, revised: the monitor writes a third copy of the same bytes to a queue that belongs to the bridge. The monitor already writes two copies, so the third is one more <code>SendMessageBatch</code> per host per window. In exchange the bridge gets a property nothing else offers: it can <strong>delete a message only after every record from it is in Kafka</strong>.</p>
+
+        <h2>The shape of the system</h2>
+        <p>The local build has eight containers: an SQS stand-in (ElasticMQ) with the three queues and a dead-letter queue, a single Kafka broker, ClickHouse, Prometheus, Grafana, and three Go binaries built from one image:</p>
+        <ul>
+          <li><strong>monitor-sim</strong> plays 24 scrubbing hosts in 6 locations serving 6 mitigations, with attack waves per vector.</li>
+          <li><strong>bridge</strong> is the system being built.</li>
+          <li><strong>legacy-sink</strong> stands in for the existing consumers. It only decodes, counts and deletes, which makes it the yardstick for completeness.</li>
+        </ul>
+        <p>The monitor's third write is fire and forget: it runs on its own goroutine and is never joined with the other two. If the bridge queue is slow or missing, the monitor counts a failure and moves on; the two existing writes are not delayed by a millisecond. That is the entire change on the host side.</p>
+
+        <h2>Turning a counter map into typed records</h2>
+        <p>The message is a flat <code>map[string]float64</code>. ClickHouse wants columns. Something has to decide which key is which, and that decision is most of the bridge.</p>
+        <h3>Classification</h3>
+        <p>Keys come in four shapes:</p>
+        <table>
+          <thead><tr><th>Key</th><th>Example</th><th>Becomes</th></tr></thead>
+          <tbody>
+            <tr><td>one of 37 fixed counters</td><td><code>Vector_SYN_Flood</code></td><td>a column of <code>AggregateMetric</code></td></tr>
+            <tr><td><code>Shaper.&lt;name&gt;.&lt;counter&gt;</code></td><td><code>Shaper.syn-limit.packets_dropped</code></td><td>a row of <code>ShaperMetric</code></td></tr>
+            <tr><td><code>ACL.&lt;rule&gt;.&lt;counter&gt;</code></td><td><code>ACL.deny-ntp.packets_denied</code></td><td>a row of <code>AclRuleMetric</code></td></tr>
+            <tr><td>anything else</td><td><code>QUIC_Initial_RX</code></td><td>a row of <code>GenericMetric</code> (name, value)</td></tr>
+          </tbody>
+        </table>
+        <p>Plus the peak-rate map, which becomes <code>ShaperRateDataMetric</code>. Five record kinds, five topics, five tables.</p>
+        <p>The interesting decision is the last row of that table. The prototype <em>dropped</em> unknown keys. That is the safe-looking choice and it is wrong for an observability pipeline: the dataplane team adds a counter, nobody updates the classifier, and the new number silently never reaches the dashboards. Now unknown keys go to a generic name/value topic, and a metric counts how many there are. A new counter shows up in ClickHouse the day it ships; promoting it to a typed column is a follow-up, not a prerequisite.</p>
+        <p>Why not make <em>everything</em> name/value and skip the typed columns? Because ClickHouse is a column store. "Dropped packets for this mitigation, per minute" against a wide table reads two columns. Against a key-value table it reads every metric of every row and filters by name. The typed tables are the fast path for the 37 counters people actually query; the generic table is the safety net.</p>
+
+        <h3>The rules the data has to obey</h3>
+        <p>Before records are built, models that describe the same thing are merged. A host can report one window in two parts; the merge key is (mitigation, host, window start, region). Then five rules apply, and each one exists because something was wrong without it:</p>
+        <ol>
+          <li><strong>Counters add, peak rates take the maximum.</strong> The prototype merged the shaper-rate map with a sum. But those values are peaks in packets per second, and the monitor itself combines its 5-second reads with <code>max</code>. Two partial reports of 9,000 and 12,000 pps mean the peak was 12,000, not 21,000. Summing doubled every peak rate that arrived in two parts. The unit test, the end-to-end test and the dashboard all check this now.</li>
+          <li><strong>An alias never double counts.</strong> Some dataplane builds report one counter under two names, an old and a new spelling. The classifier knew both and mapped them to the same column, so a message with both added them. Now the canonical name wins when both are present, and the alias is only used when it is alone. The bridge counts how often it ignored one.</li>
+          <li><strong>Empty models produce nothing.</strong> An idle mitigation sends a model with no counters. The bridge writes no records for it, so ClickHouse has "no data" rather than zeros. That is fine for dashboards and a behaviour change for any consumer that expects explicit zeros, so it is written down rather than discovered.</li>
+          <li><strong>Every record carries the join keys.</strong> <code>metrics_region</code>, <code>target_ip</code> and <code>end_time_secs</code> were missing from the prototype's schema. Without region and IP there is nothing to join netflow on, which was half the point.</li>
+          <li><strong>Bad input is visible, not fatal.</strong> A location string that does not parse becomes metro <code>unknown</code> and increments a counter. The record still flows.</li>
+        </ol>
+        <p>The schema is a single <code>.proto</code> file. A script generates the ClickHouse DDL from it, and a test fails if any proto field is missing from its Kafka table or its storage table, because ClickHouse matches protobuf fields to columns <em>by name</em>. A rename on one side and not the other would not error; it would just write zeros. Another test checks that every classifier key names a real proto field and every counter field has a key.</p>
+
+        <h2>At-least-once delivery without retry code</h2>
+        <p>The bridge's loop is short. Four workers each long-poll the queue for up to 10 messages, handle them concurrently, and then:</p>
+        <table>
+          <thead><tr><th>Outcome</th><th>What the bridge does</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td>every record acknowledged by Kafka</td><td>delete the message</td><td>done</td></tr>
+            <tr><td>base64, inflate or JSON fails</td><td>delete it, count it</td><td>retrying cannot fix bad bytes</td></tr>
+            <tr><td>any record fails or times out</td><td><strong>do nothing</strong></td><td>SQS makes it visible again after 30 s</td></tr>
+            <tr><td>fifth failed receive</td><td>(the queue moves it to the DLQ)</td><td>a poison message cannot block forever</td></tr>
+          </tbody>
+        </table>
+        <p>The third row is the trick. The queue's visibility timeout <em>is</em> the retry mechanism. Not deleting is the retry. There is no retry queue, no backoff table, no in-memory buffer that dies with the process. If the bridge crashes halfway through a batch, the messages come back on their own.</p>
+        <p>The price is that delivery is <em>at least once</em>. A message can be published and then fail to be deleted; a slow publish can outlive its visibility timeout and be picked up by another worker; Kafka's own producer retries can write a record twice; SQS standard queues occasionally deliver the same message twice anyway. Duplicates are not an edge case here, they are part of the contract. So they have to be cheap to absorb.</p>
+
+        <h2>Deduplication lives in ClickHouse</h2>
+        <p>Each topic feeds a Kafka-engine table, and a materialized view copies its rows into a <code>ReplacingMergeTree</code>. That engine keeps one row per sort key, picking the highest value of a version column, when it merges parts in the background. The version column is <code>process_timestamp_millis</code>, stamped by the bridge.</p>
+        <p>The sort key is where it is easy to get wrong. The natural identity of a metric record is (mitigation, host, window, region), and that is what the first draft used for every table. For the aggregate table that is correct. For the shaper table it is a disaster: two different shapers of the same mitigation, host and window have the same key, so ClickHouse would happily "deduplicate" them into one. The per-name tables need the name in the key:</p>
+        <pre><code>-- aggregate
+ORDER BY (mitigation_id, hostname, time_secs, metrics_region)
+-- shaper, shaper rate
+ORDER BY (mitigation_id, hostname, time_secs, metrics_region, shaper_name)
+-- ACL rules
+ORDER BY (..., rule_id)
+-- generic
+ORDER BY (..., metric_name)</code></pre>
+        <p>Two honest caveats. Deduplication happens <em>eventually</em>, during merges, so a query that must be exact uses <code>FINAL</code>, which merges at read time and costs CPU. At this volume that is nothing; at a much larger one you would query aggregates with <code>argMax</code> or accept a small transient overcount on dashboards. And an earlier version of the design said "no deduplication is needed, each record is unique". At the application level that is true. At the transport level it is not, and the gap between those two statements is exactly where duplicates come from.</p>
+
+        <h2>Kafka choices</h2>
+        <ul>
+          <li><strong>Topics</strong> are <code>scrubber.mitigation-&lt;kind&gt;-metrics.v1-stream</code>. A schema change that is not backward compatible gets <code>v2</code>: a new topic and a new table, old readers untouched. That is more ceremony than the old <code>Map&lt;String, Double&gt;</code>, where a new counter just appeared, and it is the cost of typed columns. The generic topic softens it.</li>
+          <li><strong>Key</strong> is <code>mitigation_id</code>, so all of one mitigation's records share a partition. The risk is a hot partition: one enormous attack is one mitigation. At this volume it does not matter, so the key mode is a setting with two fallbacks: <code>mitigation_host</code> spreads one mitigation across partitions by host, and <code>none</code> round-robins. ClickHouse does not care either way, since it sorts by the table key, not by partition.</li>
+          <li><strong>Producer:</strong> acknowledgements from all in-sync replicas (durability beats a few milliseconds here), snappy compression, no linger. Each SQS message waits only for its own records.</li>
+        </ul>
+
+        <h2>How I tested it</h2>
+        <p>Four layers, each catching a different class of mistake:</p>
+        <ol>
+          <li><strong>Unit tests</strong> for the classifier, the location parser, the denormalizer (every rule above), the Kafka writer's routing and keys, and the bridge's delete/keep decisions against fake SQS and fake Kafka.</li>
+          <li><strong>Schema tests</strong> that the proto, the ClickHouse DDL and the classifier agree.</li>
+          <li><strong>An end-to-end test</strong> against the running stack. It sends a known message twice plus a corrupt one, then checks ClickHouse: one row after <code>FINAL</code>, counters summed across a split report, the peak rate equal to the larger half, the alias counted once, the header fields intact through protobuf. It runs in CI with real Kafka and ClickHouse.</li>
+          <li><strong>Chaos drills</strong>: stop Kafka, stop the legacy consumer, flip the flag, and compare both paths before, during and after.</li>
+        </ol>
+        <p>The drills need a definition of "nothing was lost" that is exact, not approximate. My first version compared models counted by the bridge with models counted by the legacy sink. It was close but never equal, and close is useless: you cannot tell a lost message from a duplicate. The fix was to count the right thing. The legacy sink now counts <em>merged models that have at least one counter</em>, and each of those must become exactly one aggregate row in ClickHouse after <code>FINAL</code>. Those two numbers are equal or something is broken.</p>
+
+        <h2>Three bugs I only found by breaking things</h2>
+        <p>All the unit tests passed before any of these were found. Every one of them came from running the real stack and pulling something out from under it.</p>
+
+        <h3>1. ClickHouse skipped the first records</h3>
+        <p>On a fresh start, Kafka had acknowledged 735 aggregate records and ClickHouse had 600. Nothing in the bridge was wrong. The bridge creates its topics at startup, and ClickHouse's Kafka engine had subscribed before they existed. When the topics appeared and partitions were assigned, the consumer group had no committed offset, and the default reset policy is <em>latest</em>: start from the end, skip what is already there. Everything written between topic creation and assignment was silently skipped.</p>
+        <p>Fix: <code>auto_offset_reset = earliest</code> for the Kafka engine. Starting from the beginning may re-read some records, and re-read records are duplicates, which the table already absorbs. After the fix: 840 expected, 840 stored.</p>
+        <p>The real lesson is about ownership. Topics should be provisioned by infrastructure, before any producer or consumer starts, not created by the producer on its way up. In the real platform they are. The local shortcut hid an ordering dependency.</p>
+
+        <h3>2. A dead broker held messages past their visibility timeout</h3>
+        <p>First Kafka drill: stop Kafka for 90 seconds. The legacy path did not notice, which was the point. The bridge stopped publishing and messages piled up in its queue, also correct. After Kafka came back everything caught up and nothing was lost. But the failure counter had stayed at zero during the entire outage, and ClickHouse ended up with 120 duplicate rows.</p>
+        <p>Each write had a 10-second deadline. The logs showed most writes neither succeeding nor timing out: they simply waited out the whole outage. The Kafka client (franz-go) only honours the context while a record is waiting to get <em>into</em> its buffer. Once a record is buffered, it waits for the broker, however long that takes. So the "10-second" write blocked for 90 seconds, longer than the 30-second visibility timeout, and SQS handed the same message to another worker, which then also blocked. When Kafka returned, both copies went through.</p>
+        <p>Fix: produce asynchronously and stop waiting at the deadline in my own code, regardless of what the client is doing. If a record I gave up on is delivered later anyway, that is one more duplicate, which is already handled. A unit test now uses a fake broker that never answers and asserts the write returns at its deadline.</p>
+        <p>The lesson: a deadline you pass to a library is a request, not a guarantee. Test against a dependency that <em>hangs</em>, not only one that returns errors. Those are different failures and libraries handle them differently.</p>
+
+        <h3>3. Retries spent a budget I did not know I had</h3>
+        <p>With writes now failing quickly, a different problem appeared. Every time a worker receives a message, that counts toward the queue's <code>maxReceiveCount</code> of 5. A worker that fails fast immediately receives the next batch and fails that too. With four workers cycling through the backlog every few seconds, every message's five receives would be spent in about two and a half minutes, and then the whole backlog would move to the dead-letter queue. A 3-minute Kafka outage would have dead-lettered everything that arrived during it. Fast failure plus a receive budget equals data in the wrong place.</p>
+        <p>Fix: when a batch fails to publish, the worker backs off before its next receive: 2 seconds, doubling, capped at 60. While Kafka is down, the bridge touches only a handful of messages per minute, and the rest of the backlog sits in the queue with its receive count untouched. Rerun with a 3-minute outage: 294 messages waited, the legacy path counted straight through, the bridge caught up within a minute of Kafka returning, <strong>0 messages in the DLQ</strong>, and 3,120 expected rows matched 3,120 stored.</p>
+        <p>The lesson: SQS's redrive policy turns "retry by not deleting" into a finite budget. Any loop that consumes from it needs to know that, and a dead dependency should slow the consumer down, not speed it up.</p>
+
+        <h3>Smaller ones</h3>
+        <ul>
+          <li><strong>A read-only mount crashed ClickHouse.</strong> I mounted the protobuf schema read-only into ClickHouse's data directory. The image's entrypoint recursively changes ownership of its directories on start, hit the read-only file and exited. Mounting it elsewhere did not help: it changes ownership of whatever path is configured as the schema directory. The schema mount is writable now, with a comment saying why.</li>
+          <li><strong>The end-to-end test could flake.</strong> It sent a message twice and first waited until ClickHouse held two copies. But a background merge can collapse them before the test looks, and then it waits forever. It now waits for the deduplicated row and checks the duplicate separately.</li>
+          <li><strong>CI never started.</strong> The first workflow run failed in zero seconds with no jobs. A step was written <code>run: grep -q -- "--- PASS: TestEndToEnd" e2e.log</code>. The unquoted colon-space in the middle makes it invalid YAML, which GitHub reports only as "a workflow file issue". A block scalar fixed it.</li>
+        </ul>
+
+        <h2>Results</h2>
+        <table>
+          <thead><tr><th>Check</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td>Completeness at steady state</td><td>840 expected rows = 840 in ClickHouse</td></tr>
+            <tr><td>Kafka down 3 minutes</td><td>legacy path unaffected; 294 queued; caught up in under a minute; 0 in the DLQ; 3,120 = 3,120</td></tr>
+            <tr><td>Rollback flag off for 40 s</td><td>consumption stops within a second, 71 messages wait; back on, drained in 25 s; no restart</td></tr>
+            <tr><td>Duplicates (2% injected, plus redelivery)</td><td>rows after <code>FINAL</code> always equal the expected count</td></tr>
+            <tr><td>Decode to Kafka acknowledgement</td><td>60 ms p95</td></tr>
+            <tr><td>Bridge to queryable in ClickHouse</td><td>0.4 s p95</td></tr>
+            <tr><td>Window end to queryable</td><td>10–15 s, almost all of it the monitor's 15-second tick</td></tr>
+          </tbody>
+        </table>
+        <p>A note on that last row, because I almost got it wrong. The first time I measured, p95 was 48 seconds and I nearly reported it. The window I measured over included the backlog draining after the rollback drill, so it described the drill, not the system. Measured over a quiet period, every row landed 10 to 15 seconds after its window closed, and the bridge's own share was well under a second. Latency numbers need to say which minutes they came from.</p>
+        <p>The dashboard has 19 panels: traffic in versus dropped, attack vectors, effectiveness per mitigation, traffic by metro, shaper drops and peak rates, ACL denies, a netflow correlation table that joins scrubber metrics and flows on target IP, region and minute in one query (the thing operators used to do by hand), unclassified counters, and a pipeline-health row: completeness of the bridge against the legacy path, records per topic, queue and DLQ depth, latency, failures, duplicates absorbed and the Kafka consumers' state.</p>
+
+        <h2>The trade-offs I accepted</h2>
+        <table>
+          <thead><tr><th>Chose</th><th>Over</th><th>Gave up</th></tr></thead>
+          <tbody>
+            <tr><td>a third queue write and a new service</td><td>dual-write in the forwarder</td><td>one more thing to deploy and alarm on; one more copy of every message in SQS</td></tr>
+            <tr><td>at-least-once via visibility timeout</td><td>exactly-once machinery</td><td>duplicates are normal; exact queries need <code>FINAL</code></td></tr>
+            <tr><td>dedup at read/merge time in ClickHouse</td><td>dedup in the bridge</td><td>storage holds duplicates until a merge; the bridge stays stateless</td></tr>
+            <tr><td>typed tables plus a generic catch-all</td><td>one key-value table</td><td>schema changes need a new topic version for typed columns</td></tr>
+            <tr><td>raw per-host records</td><td>pre-aggregated minutes</td><td>many more rows (one per host per 15 s, not one per mitigation per minute) in exchange for per-host drill-down and query-time aggregation</td></tr>
+            <tr><td><code>mitigation_id</code> as the Kafka key</td><td>round robin</td><td>a possible hot partition during one huge attack</td></tr>
+            <tr><td>no records for empty models</td><td>explicit zeros</td><td>"no data" and "zero" look the same on a graph</td></tr>
+            <tr><td>a feature flag in the bridge</td><td>redeploying to roll back</td><td>messages pile up while it is off, bounded by queue retention</td></tr>
+          </tbody>
+        </table>
+        <p>And the biggest one, which is not a technical choice at all: <strong>none of this saves anything yet</strong>. The old pipeline keeps running because the rate-splitting consumer still reads its blobs. Cost savings and fewer moving parts only arrive when that consumer moves to querying ClickHouse, and it needs fast regional reads every few seconds, which is a harder requirement than dashboards have. Every other consumer of the blobs (tools, scripts, other dashboards) has to move to SQL too. The migration is additive by design, and additive means you pay for both systems until the last consumer moves. The critical path of the whole project is a consumer this design deliberately does not touch.</p>
+        <p>There are smaller risks I wrote down rather than solved: ClickHouse keeps 60 days where the blobs were kept indefinitely; the telemetry platform is itself protected by the scrubbers (fine, because it is analytics and not in the packet path, but visibility is worst exactly when an attack hits it); and new regions without the platform need to point at a donor region until it is built.</p>
+
+        <h2>What I would do differently next time</h2>
+        <ol>
+          <li><strong>Define "complete" before writing the consumer.</strong> I spent time staring at two counters that were almost equal. The exact invariant (every merged model with data becomes exactly one deduplicated row) should have been the first thing written, as a metric on both sides and a check in the drills. Make the completeness check exact, or it cannot tell loss from duplication.</li>
+          <li><strong>Design the failure path around the receive budget from day one.</strong> "Don't delete and SQS will retry" is the right idea, and it only works with backoff (or a circuit breaker that pauses all workers and sends one probe). I would now treat <code>maxReceiveCount</code> × visibility timeout as an explicit number: the longest outage the queue can absorb without dead-lettering, and document the backoff that stretches it.</li>
+          <li><strong>Test against a dependency that hangs.</strong> My fakes returned errors instantly. Real brokers go silent. A fake that never answers found bug 2 in a millisecond once I wrote it; I should have written it first.</li>
+          <li><strong>Never let a producer create its topics.</strong> Provision topics, schemas and consumer offsets before either side starts. Bug 1 was an ordering problem that only existed because of a convenience.</li>
+          <li><strong>Timestamp every hop.</strong> I could measure window end, bridge processing and ClickHouse ingest, but not when the monitor sent the message, so I could not separate "waiting for the tick" from "waiting in the queue". Next time the message carries a send timestamp, and every latency number is per hop and labelled with the period it covers.</li>
+          <li><strong>Generate more from the one schema.</strong> The ClickHouse DDL comes from the proto; the classifier's key list does not, it is just checked against it. Annotating counter fields with their dataplane key in the proto would make the proto the only list.</li>
+          <li><strong>Start the hard consumer's design early.</strong> The rate-splitting consumer's migration is what unlocks the savings, and it has the hardest latency requirement. I would prototype its ClickHouse read path in parallel with the bridge, not after it.</li>
+          <li><strong>Model retention and redrive locally.</strong> The local queue does not enforce the 4-day retention, and there is no tool to move messages from the DLQ back. Both exist in the real service, and both are part of the recovery story, so the drills should exercise them.</li>
+        </ol>
+
+        <h2>The short version</h2>
+        <p>Tap the data where you can acknowledge it after delivery, not where it is cheapest. Let the queue's visibility timeout be your retry, then respect the receive budget that comes with it. Accept duplicates and remove them where the data lands, with a sort key that really identifies a record. Never drop data you do not understand yet. And break the thing on purpose before trusting it: every serious bug in this project was invisible to the unit tests and obvious within two minutes of stopping Kafka.</p>]]></content:encoded>
+  </item>
   <item>
     <title>Pointing my lab at a real Cloudflare account (and leaking a token)</title>
     <link>https://oroghene.me/posts/connecting-to-cloudflare.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/connecting-to-cloudflare.html</guid>
-    <pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate>
+    <pubDate>Thu, 10 Dec 2026 11:59:00 +0000</pubDate>
     <description>Cloudflare&#x27;s agent setup, a DNS import that found nothing, a PUT that replaces every rule, and why narrow tokens make mistakes cheap.</description>
     <category>Junior</category>
     <content:encoded><![CDATA[<p><em>6 min read · Junior. Originally published at <a href="https://oroghene.me/posts/connecting-to-cloudflare.html">oroghene.me</a>.</em></p><p>Until this afternoon, <a href="https://oroghene.me/posts/gatebot-lite.html">gatebot-lite</a> had only ever talked to a fake Cloudflare that I wrote myself. The last thread of the day was making it block things on a real account. It took less code than any other part of the day and taught me the most about doing ops through an agent.</p>
@@ -73,7 +276,7 @@ cf auth login</code></pre>
     <title>gatebot-lite: a robot that blocks attackers so I can sleep</title>
     <link>https://oroghene.me/posts/gatebot-lite.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/gatebot-lite.html</guid>
-    <pubDate>Thu, 10 Dec 2026 11:59:00 +0000</pubDate>
+    <pubDate>Thu, 10 Dec 2026 11:58:00 +0000</pubDate>
     <description>A small Go take on Cloudflare&#x27;s Gatebot, blocking in the kernel and on a Cloudflare list, and the release that re-blocked ten seconds later.</description>
     <category>Experienced</category>
     <content:encoded><![CDATA[<p><em>5 min read · Experienced. Originally published at <a href="https://oroghene.me/posts/gatebot-lite.html">oroghene.me</a>.</em></p><p>Cloudflare has a system called <a href="https://blog.cloudflare.com/meet-gatebot-a-bot-that-allows-us-to-sleep/" target="_blank" rel="noopener">Gatebot</a>. It watches traffic across their network, spots attacks, and pushes mitigations without waking anyone up. I built a very small version in Go to sit on top of two things I already had: the <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">XDP DDoS shield</a> and <a href="https://oroghene.me/posts/mini-edge.html">mini-edge</a>.</p>
@@ -146,7 +349,7 @@ cf auth login</code></pre>
     <title>A tiny Cloudflare edge in Rust, on Pingora</title>
     <link>https://oroghene.me/posts/mini-edge.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/mini-edge.html</guid>
-    <pubDate>Thu, 10 Dec 2026 11:58:00 +0000</pubDate>
+    <pubDate>Thu, 10 Dec 2026 11:57:00 +0000</pubDate>
     <description>A WAF, a Redis rate limiter and hot-reloaded config on Pingora, with repeat offenders handed down to an XDP shield.</description>
     <category>Experienced</category>
     <content:encoded><![CDATA[<p><em>5 min read · Experienced. Originally published at <a href="https://oroghene.me/posts/mini-edge.html">oroghene.me</a>.</em></p><p><span style="color: var(--drop);">Yesterday</span>'s post ended with "none of this is in Rust yet". So today I asked which of my projects would be best in Rust, then for ideas that would genuinely be <em>better</em> in Rust, not just rewritten in it. The ones I liked most were modeled on Cloudflare, which runs a lot of Rust at its edge. The pick was <strong>mini-edge</strong>: a small reverse proxy on <a href="https://github.com/cloudflare/pingora" target="_blank" rel="noopener">Pingora</a>, the Rust framework Cloudflare open-sourced after using it to replace NGINX.</p>
@@ -218,7 +421,7 @@ cf auth login</code></pre>
     <title>Blocking websites for containers by reading their DNS</title>
     <link>https://oroghene.me/posts/container-firewall.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/container-firewall.html</guid>
-    <pubDate>Thu, 10 Dec 2026 11:57:00 +0000</pubDate>
+    <pubDate>Thu, 10 Dec 2026 11:56:00 +0000</pubDate>
     <description>eBPF cgroup hooks that learn a site&#x27;s IPs from DNS answers, the CNAME that hid from my parser, and a fix that never shipped.</description>
     <category>Senior</category>
     <content:encoded><![CDATA[<p><em>6 min read · Senior. Originally published at <a href="https://oroghene.me/posts/container-firewall.html">oroghene.me</a>.</em></p><p>Yesterday's <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">fourteen repos</a> left eleven as README-only designs. Today I built one of them: <strong>ebpf-container-firewall</strong>. Add <code>reddit.com</code> to a deny list, and every Docker container on the machine (or just the one you name) gets <code>Operation not permitted</code> when it tries to connect to reddit.com or any of its subdomains. Remove it and access comes back within a second, without restarting anything.</p>
@@ -301,7 +504,7 @@ GLOBAL int fw_skip_name(struct __sk_buff *skb, __u32 off)
     <title>My 2026, Wrapped by Claude</title>
     <link>https://oroghene.me/posts/2026-wrapped.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/2026-wrapped.html</guid>
-    <pubDate>Thu, 10 Dec 2026 11:56:00 +0000</pubDate>
+    <pubDate>Thu, 10 Dec 2026 11:55:00 +0000</pubDate>
     <description>78 conversations, nine system designs, one concept on repeat, and a plot twist, as swipeable story cards.</description>
     <category>Junior</category>
     <content:encoded><![CDATA[<p><em>2 min read · Junior. Originally published at <a href="https://oroghene.me/posts/2026-wrapped.html">oroghene.me</a>.</em></p><p>Spotify does a Wrapped every December, so I asked Claude to make one for the work we did together this year. It went back through our chats from June to now and turned them into a deck of swipeable story cards.</p>
@@ -346,7 +549,7 @@ GLOBAL int fw_skip_name(struct __sk_buff *skb, __u32 off)
     <title>From the kernel to ClickHouse in one afternoon</title>
     <link>https://oroghene.me/posts/kernel-to-clickhouse.html</link>
     <guid isPermaLink="true">https://oroghene.me/posts/kernel-to-clickhouse.html</guid>
-    <pubDate>Wed, 09 Dec 2026 11:55:00 +0000</pubDate>
+    <pubDate>Wed, 09 Dec 2026 11:54:00 +0000</pubDate>
     <description>Fourteen repos, three working systems (XDP, DPDK, Kafka, ClickHouse), and a test that passed for the wrong reason.</description>
     <category>Senior</category>
     <content:encoded><![CDATA[<p><em>12 min read · Senior. Originally published at <a href="https://oroghene.me/posts/kernel-to-clickhouse.html">oroghene.me</a>.</em></p><p>I wanted a list of side projects that would make me use, together, the tools I keep reading about: Kafka, Redis, PostgreSQL, Grafana, ClickHouse, eBPF and DPDK. So I opened Claude Code in my terminal and asked for one.</p>
