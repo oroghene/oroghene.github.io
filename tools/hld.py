@@ -242,14 +242,14 @@ def netlab():
 
 def bridge():
     d = D("bridge", "High-level design: scrubber metrics bridge",
-          "The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline, and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.",
+          "The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline (a Kinesis stream with one shard per mitigation, aggregated into 1-minute blobs), and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.",
           760, 380)
     d.node("mon", 16, 120, 124, 76, "monitor\nper host\nevery 15 s", "hook")
     d.node("sq", 220, 12, 132, 46, "shield queue", "store")
     d.node("sc", 400, 10, 150, 50, "shield consumer\nnot touched", "ext")
     d.node("mq", 220, 82, 132, 50, "mit-region\nqueue", "store")
     d.node("fw", 400, 79, 150, 56, "forwarder\nto owning region", "ext")
-    d.node("agg", 590, 75, 160, 64, "aggregation pipeline\n1-minute blobs\nrate splitting", "ext")
+    d.node("agg", 590, 67, 160, 80, "aggregation pipeline\nKinesis: 1 shard\nper mitigation\n1-minute blobs", "ext")
     d.node("bq", 220, 200, 132, 56, "bridge queue\nretry after 30 s", "store")
     d.node("dlq", 220, 312, 132, 44, "DLQ", "store")
     d.node("br", 400, 192, 150, 72, "bridge (Go)\ndecode · classify\npublish, then ack")

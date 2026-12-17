@@ -33,7 +33,7 @@
         <p>DDoS scrubbing hosts sit at the network edge and throw away attack traffic. Every 15 seconds each one reports how much it saw, how much it dropped, and why. Those numbers already flow through a pipeline that people depend on. I wanted the same numbers in Kafka and ClickHouse, next to the netflow data, with seconds of delay instead of minutes, and without changing anything the existing consumers can see. This started as a design document for a real migration. To find out whether the design actually holds, I rebuilt it end to end on my laptop with stand-ins for every managed service, then broke it on purpose until it told me where it was wrong.</p>
         <figure class="hld">
 <svg viewBox="0 0 760 380" role="img" aria-labelledby="hld-bridge-t hld-bridge-d" xmlns="http://www.w3.org/2000/svg">
-<title id="hld-bridge-t">High-level design: scrubber metrics bridge</title><desc id="hld-bridge-d">The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline, and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.</desc>
+<title id="hld-bridge-t">High-level design: scrubber metrics bridge</title><desc id="hld-bridge-d">The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline (a Kinesis stream with one shard per mitigation, aggregated into 1-minute blobs), and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.</desc>
 <defs><marker id="hld-bridge-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
 <path class="edge" d="M140,135 L188,135 L188,35 L220,35" marker-end="url(#hld-bridge-a)"/>
 <path class="edge" d="M140,150 L188,150 L188,107 L220,107" marker-end="url(#hld-bridge-a)"/>
@@ -61,10 +61,11 @@
 <rect class="node ext" x="400" y="79" width="150" height="56" rx="6"/>
 <text x="475" y="103" text-anchor="middle">forwarder</text>
 <text class="sub" x="475" y="119" text-anchor="middle">to owning region</text>
-<rect class="node ext" x="590" y="75" width="160" height="64" rx="6"/>
-<text x="670" y="95" text-anchor="middle">aggregation pipeline</text>
-<text class="sub" x="670" y="111" text-anchor="middle">1-minute blobs</text>
-<text class="sub" x="670" y="127" text-anchor="middle">rate splitting</text>
+<rect class="node ext" x="590" y="67" width="160" height="80" rx="6"/>
+<text x="670" y="87" text-anchor="middle">aggregation pipeline</text>
+<text class="sub" x="670" y="103" text-anchor="middle">Kinesis: 1 shard</text>
+<text class="sub" x="670" y="119" text-anchor="middle">per mitigation</text>
+<text class="sub" x="670" y="135" text-anchor="middle">1-minute blobs</text>
 <path class="node store" d="M220,205 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v46 a66.0,5 0 0 0 132,0 v-46"/>
 <text x="286" y="227" text-anchor="middle">bridge queue</text>
 <text class="sub" x="286" y="243" text-anchor="middle">retry after 30 s</text>
@@ -106,10 +107,10 @@
           <li>the <strong>mit-region queue</strong>, read by the forwarder that feeds the aggregation pipeline described in the next paragraph;</li>
           <li>the <strong>shield queue</strong>, read by a separate shield consumer that the migration doesn't touch.</li>
         </ul>
-        <p>The existing pipeline takes it from there. A forwarder reads the mit-region queue and sends each message to the region that owns each mitigation, writes them into a stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
+        <p>The existing pipeline takes it from there. A forwarder reads the mit-region queue and sends each message to the region that owns each mitigation, writes them into a Kinesis stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
         <p>It works. It also has four problems that get worse exactly when they matter:</p>
         <ul>
-          <li><strong>A throughput ceiling per mitigation.</strong> One shard per mitigation means one shard's write limit per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
+          <li><strong>A throughput ceiling per mitigation.</strong> One Kinesis shard per mitigation means one shard's write limit (1 MB or 1,000 records per second) per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
           <li><strong>No correlation.</strong> During an incident, operators look at mitigation metrics in one tool and netflow in another and line them up by hand.</li>
           <li><strong>Latency.</strong> A 60-second window plus a grace period for late data means about 90 seconds before anyone can see a number, and more when the shards are throttled.</li>
           <li><strong>Moving parts.</strong> Shard-allocation tables, checkpoints, blob storage, notifications and functions: five things, five ways to fail.</li>
@@ -128,7 +129,7 @@
             <tr><td>A</td><td>Dual-write inside the existing forwarder</td><td>yes</td><td>few hosts</td><td>shares CPU, memory, dependencies and deploys with the pipeline</td></tr>
             <tr><td>B</td><td>Kafka producer on every scrubbing host</td><td>yes</td><td>every host</td><td>thousands of producer connections, CPU on hosts that are under attack</td></tr>
             <tr><td>C</td><td>Hosts write files to object storage; a consumer publishes</td><td>yes</td><td>medium</td><td>file → upload → notification → queue → download: a lot of machinery for a small volume</td></tr>
-            <tr><td>D</td><td>Function on the pipeline's "aggregate ready" notification</td><td><strong>no</strong></td><td>tiny</td><td>still behind the shard bottleneck, still 90 s+</td></tr>
+            <tr><td>D</td><td>Function on the pipeline's "aggregate ready" notification</td><td><strong>no</strong></td><td>tiny</td><td>still behind the Kinesis shard bottleneck, still 90 s+</td></tr>
             <tr><td>E</td><td>Standalone bridge reading its own queue</td><td>yes</td><td>isolated</td><td>one more queue write, one more service</td></tr>
           </tbody>
         </table>
