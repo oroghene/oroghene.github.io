@@ -124,7 +124,7 @@
         <table>
           <thead><tr><th></th><th>Tap point</th><th>Raw data?</th><th>Blast radius</th><th>Main cost</th></tr></thead>
           <tbody>
-            <tr><td>A</td><td>Dual-write inside the existing forwarder</td><td>yes</td><td>few hosts</td><td>shares CPU, memory, dependencies and deploys with the pipeline</td></tr>
+            <tr><td>A</td><td>Dual-write inside the existing forwarder</td><td>yes</td><td>few hosts (6 hosts per region)</td><td>shares CPU, memory, dependencies and deploys with the pipeline</td></tr>
             <tr><td>B</td><td>Kafka producer on every scrubbing host</td><td>yes</td><td>every host</td><td>thousands of producer connections, CPU on hosts that are under attack</td></tr>
             <tr><td>C</td><td>Hosts write files to object storage; a consumer publishes</td><td>yes</td><td>medium</td><td>file → upload → notification → queue → download: a lot of machinery for a small volume</td></tr>
             <tr><td>D</td><td>Function on the pipeline's "aggregate ready" notification</td><td><strong>no</strong></td><td>tiny</td><td>still behind the Kinesis shard bottleneck, still 90 s+</td></tr>
