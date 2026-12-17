@@ -33,67 +33,68 @@
         <p>DDoS scrubbing hosts sit at the network edge and throw away attack traffic. Every 15 seconds each one reports how much it saw, how much it dropped, and why. Those numbers already flow through a pipeline that people depend on. I wanted the same numbers in Kafka and ClickHouse, next to the netflow data, with seconds of delay instead of minutes, and without changing anything the existing consumers can see. This started as a design document for a real migration. To find out whether the design actually holds, I rebuilt it end to end on my laptop with stand-ins for every managed service, then broke it on purpose until it told me where it was wrong.</p>
         <figure class="hld">
 <svg viewBox="0 0 760 380" role="img" aria-labelledby="hld-bridge-t hld-bridge-d" xmlns="http://www.w3.org/2000/svg">
-<title id="hld-bridge-t">High-level design: scrubber metrics bridge</title><desc id="hld-bridge-d">The monitor on each scrubbing host writes the same message to three SQS queues. The two existing queues feed the existing consumers. The third feeds the bridge, which publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.</desc>
+<title id="hld-bridge-t">High-level design: scrubber metrics bridge</title><desc id="hld-bridge-d">The monitor on each scrubbing host writes each message to the mit-region queue, where a forwarder feeds the existing aggregation pipeline, and a second copy to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.</desc>
 <defs><marker id="hld-bridge-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
-<path class="edge" d="M140,165 L188,165 L188,47 L220,47" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M140,180 L188,180 L188,133 L220,133" marker-end="url(#hld-bridge-a)"/>
-<path class="edge dash" d="M140,211 L188,211 L188,262 L220,262" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,47 L376,47 L376,75 L400,75" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,133 L376,133 L376,101 L400,101" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,262 L400,262" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M286,290 L286,330" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M550,262 L610,262" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M680,226 L680,172" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M680,100 L680,68" marker-end="url(#hld-bridge-a)"/>
-<rect class="node hook" x="16" y="150" width="124" height="76" rx="6"/>
-<text x="78" y="176" text-anchor="middle">monitor</text>
-<text class="sub" x="78" y="192" text-anchor="middle">per host</text>
-<text class="sub" x="78" y="208" text-anchor="middle">every 15 s</text>
-<path class="node store" d="M220,27 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v40 a66.0,5 0 0 0 132,0 v-40"/>
-<text x="286" y="54" text-anchor="middle">shield queue</text>
-<path class="node store" d="M220,113 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v40 a66.0,5 0 0 0 132,0 v-40"/>
-<text x="286" y="132" text-anchor="middle">mit-region</text>
-<text class="sub" x="286" y="148" text-anchor="middle">queue</text>
-<path class="node store" d="M220,239 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v46 a66.0,5 0 0 0 132,0 v-46"/>
-<text x="286" y="261" text-anchor="middle">bridge queue</text>
-<text class="sub" x="286" y="277" text-anchor="middle">retry after 30 s</text>
-<path class="node store" d="M220,335 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v34 a66.0,5 0 0 0 132,0 v-34"/>
-<text x="286" y="359" text-anchor="middle">DLQ</text>
-<rect class="node ext" x="400" y="56" width="150" height="64" rx="6"/>
-<text x="475" y="84" text-anchor="middle">existing</text>
-<text class="sub" x="475" y="100" text-anchor="middle">consumers</text>
-<rect class="node box" x="400" y="226" width="150" height="72" rx="6"/>
-<text x="475" y="250" text-anchor="middle">bridge (Go)</text>
-<text class="sub" x="475" y="266" text-anchor="middle">decode · classify</text>
-<text class="sub" x="475" y="282" text-anchor="middle">publish, then ack</text>
-<rect class="node ext" x="610" y="16" width="140" height="52" rx="6"/>
-<text x="680" y="38" text-anchor="middle">Grafana</text>
-<text class="sub" x="680" y="54" text-anchor="middle">+ netflow join</text>
-<path class="node store" d="M610,105 a70.0,5 0 0 0 140,0 a70.0,5 0 0 0 -140,0 v62 a70.0,5 0 0 0 140,0 v-62"/>
-<text x="680" y="135" text-anchor="middle">ClickHouse</text>
-<text class="sub" x="680" y="151" text-anchor="middle">dedup tables</text>
-<path class="node store" d="M610,231 a70.0,5 0 0 0 140,0 a70.0,5 0 0 0 -140,0 v62 a70.0,5 0 0 0 140,0 v-62"/>
-<text x="680" y="261" text-anchor="middle">Kafka</text>
-<text class="sub" x="680" y="277" text-anchor="middle">5 protobuf topics</text>
-<rect class="lblbg" x="162" y="81" width="52" height="13" rx="3"/>
-<text class="lbl" x="188" y="91" text-anchor="middle">awaited</text>
-<rect class="lblbg" x="168" y="229" width="40" height="13" rx="3"/>
-<text class="lbl" x="188" y="239" text-anchor="middle">async</text>
-<rect class="lblbg" x="359" y="253" width="33" height="13" rx="3"/>
-<text class="lbl" x="376" y="263" text-anchor="middle">poll</text>
-<rect class="lblbg" x="228" y="301" width="115" height="13" rx="3"/>
-<text class="lbl" x="286" y="311" text-anchor="middle">5 failed receives</text>
-<rect class="lblbg" x="638" y="190" width="84" height="13" rx="3"/>
-<text class="lbl" x="680" y="200" text-anchor="middle">Kafka engine</text>
+<path class="edge" d="M140,125 L188,125 L188,50 L220,50" marker-end="url(#hld-bridge-a)"/>
+<path class="edge dash" d="M140,171 L188,171 L188,220 L220,220" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M352,50 L400,50" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M550,50 L590,50" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M352,220 L400,220" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M286,248 L286,306" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M550,220 L590,220" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M670,256 L670,296" marker-end="url(#hld-bridge-a)"/>
+<path class="edge" d="M590,328 L550,328" marker-end="url(#hld-bridge-a)"/>
+<rect class="node hook" x="16" y="110" width="124" height="76" rx="6"/>
+<text x="78" y="136" text-anchor="middle">monitor</text>
+<text class="sub" x="78" y="152" text-anchor="middle">per host</text>
+<text class="sub" x="78" y="168" text-anchor="middle">every 15 s</text>
+<path class="node store" d="M220,30 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v40 a66.0,5 0 0 0 132,0 v-40"/>
+<text x="286" y="49" text-anchor="middle">mit-region</text>
+<text class="sub" x="286" y="65" text-anchor="middle">queue</text>
+<rect class="node ext" x="400" y="22" width="150" height="56" rx="6"/>
+<text x="475" y="46" text-anchor="middle">forwarder</text>
+<text class="sub" x="475" y="62" text-anchor="middle">to owning region</text>
+<rect class="node ext" x="590" y="18" width="160" height="64" rx="6"/>
+<text x="670" y="38" text-anchor="middle">aggregation pipeline</text>
+<text class="sub" x="670" y="54" text-anchor="middle">1-minute blobs</text>
+<text class="sub" x="670" y="70" text-anchor="middle">rate splitting</text>
+<path class="node store" d="M220,197 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v46 a66.0,5 0 0 0 132,0 v-46"/>
+<text x="286" y="219" text-anchor="middle">bridge queue</text>
+<text class="sub" x="286" y="235" text-anchor="middle">retry after 30 s</text>
+<path class="node store" d="M220,311 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v34 a66.0,5 0 0 0 132,0 v-34"/>
+<text x="286" y="335" text-anchor="middle">DLQ</text>
+<rect class="node box" x="400" y="184" width="150" height="72" rx="6"/>
+<text x="475" y="208" text-anchor="middle">bridge (Go)</text>
+<text class="sub" x="475" y="224" text-anchor="middle">decode · classify</text>
+<text class="sub" x="475" y="240" text-anchor="middle">publish, then ack</text>
+<path class="node store" d="M590,189 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v62 a80.0,5 0 0 0 160,0 v-62"/>
+<text x="670" y="219" text-anchor="middle">Kafka</text>
+<text class="sub" x="670" y="235" text-anchor="middle">5 protobuf topics</text>
+<path class="node store" d="M590,301 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v54 a80.0,5 0 0 0 160,0 v-54"/>
+<text x="670" y="327" text-anchor="middle">ClickHouse</text>
+<text class="sub" x="670" y="343" text-anchor="middle">dedup tables</text>
+<rect class="node ext" x="400" y="300" width="150" height="56" rx="6"/>
+<text x="475" y="324" text-anchor="middle">Grafana</text>
+<text class="sub" x="475" y="340" text-anchor="middle">+ netflow join</text>
+<rect class="lblbg" x="162" y="79" width="52" height="13" rx="3"/>
+<text class="lbl" x="188" y="89" text-anchor="middle">awaited</text>
+<rect class="lblbg" x="168" y="187" width="40" height="13" rx="3"/>
+<text class="lbl" x="188" y="197" text-anchor="middle">async</text>
+<rect class="lblbg" x="359" y="211" width="33" height="13" rx="3"/>
+<text class="lbl" x="376" y="221" text-anchor="middle">poll</text>
+<rect class="lblbg" x="228" y="268" width="115" height="13" rx="3"/>
+<text class="lbl" x="286" y="278" text-anchor="middle">5 failed receives</text>
+<rect class="lblbg" x="628" y="267" width="84" height="13" rx="3"/>
+<text class="lbl" x="670" y="277" text-anchor="middle">Kafka engine</text>
 </svg>
-<figcaption>High-level design. The existing path is untouched: the monitor&#x27;s third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+<figcaption>High-level design. The existing path is untouched: the monitor&#x27;s second write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
 </figure>
 
         <p>This post is the long version: the starting point, the five designs I compared and why the obvious one loses, every rule the data has to obey, how delivery works without a single line of retry code, three bugs that only appeared when I killed Kafka, and the list of things I would do differently next time. Names are generic and every number comes from my local build, not from any production system.</p>
 
         <h2>Where the metrics live today</h2>
-        <p>A monitor on each scrubbing host reads the dataplane's counters every 5 seconds, sums three reads into a 15-second window, and writes one message per host to SQS. A message holds one <em>per-target model</em> for every mitigation that host is serving (a mitigation protects one target, say a customer's web frontend). Each model is a flat map of counter names to numbers, plus a map of peak rates per shaper (a shaper is a rate limiter inside a mitigation). The whole batch is JSON, deflate-compressed, then base64-encoded.</p>
-        <p>The existing pipeline takes it from there. It forwards messages to the region that owns each mitigation, writes them into a stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
+        <p>A monitor on each scrubbing host reads the dataplane's counters every 5 seconds, sums three reads into a 15-second window, and writes one message per host to an SQS queue, the <em>mit-region queue</em>. A message holds one <em>per-target model</em> for every mitigation that host is serving (a mitigation protects one target, say a customer's web frontend). Each model is a flat map of counter names to numbers, plus a map of peak rates per shaper (a shaper is a rate limiter inside a mitigation). The whole batch is JSON, deflate-compressed, then base64-encoded.</p>
+        <p>The existing pipeline takes it from there. A forwarder reads the mit-region queue and sends each message to the region that owns each mitigation, writes them into a stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
         <p>It works. It also has four problems that get worse exactly when they matter:</p>
         <ul>
           <li><strong>A throughput ceiling per mitigation.</strong> One shard per mitigation means one shard's write limit per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
@@ -125,16 +126,16 @@
         <p>A looks best on paper. The forwarder already decompresses every message to route it, so adding "and also publish to Kafka" costs almost nothing, there is no new infrastructure, and a prototype existed. The first design I wrote recommended it.</p>
         <p>The problem is one line of control flow. The forwarder's job is to move a message from one SQS queue to another and then <em>delete the original</em>. The Kafka write happens after that delete. If Kafka is down at that moment, the message is gone: SQS has a single consumer per message, and that consumer already said "done". You can add retries in memory, but they die with the process. To make A safe you would have to reorder the forwarder so it only deletes after both destinations succeed, which couples the existing path's progress to Kafka's health. That is the one thing the goals forbid.</p>
         <p>There were softer reasons too. The forwarder hosts already ran hot, and adding producers, serialization and five topics to the same JVM made that worse. The Kafka client's dependencies clashed with the pipeline's logging library and needed a hack to load. And every change to the new path would ride the same deploy pipeline as the path people rely on.</p>
-        <p>So the design moved to E, revised: the monitor writes a third copy of the same bytes to a queue that belongs to the bridge. The monitor already writes two copies, so the third is one more <code>SendMessageBatch</code> per host per window. In exchange the bridge gets a property nothing else offers: it can <strong>delete a message only after every record from it is in Kafka</strong>.</p>
+        <p>So the design moved to E, revised: the monitor writes a second copy of the same bytes to a queue that belongs to the bridge. That is one more <code>SendMessageBatch</code> per host per window. In exchange the bridge gets a property nothing else offers: it can <strong>delete a message only after every record from it is in Kafka</strong>.</p>
 
         <h2>The shape of the system</h2>
         <p>The local build has eight containers: an SQS stand-in (ElasticMQ) with the three queues and a dead-letter queue, a single Kafka broker, ClickHouse, Prometheus, Grafana, and three Go binaries built from one image:</p>
         <ul>
           <li><strong>monitor-sim</strong> plays 24 scrubbing hosts in 6 locations serving 6 mitigations, with attack waves per vector.</li>
           <li><strong>bridge</strong> is the system being built.</li>
-          <li><strong>legacy-sink</strong> stands in for the existing consumers. It only decodes, counts and deletes, which makes it the yardstick for completeness.</li>
+          <li><strong>legacy-sink</strong> stands in for the forwarder and the pipeline behind it. It only decodes, counts and deletes, which makes it the yardstick for completeness.</li>
         </ul>
-        <p>The monitor's third write is fire and forget: it runs on its own goroutine and is never joined with the other two. If the bridge queue is slow or missing, the monitor counts a failure and moves on; the two existing writes are not delayed by a millisecond. That is the entire change on the host side.</p>
+        <p>The monitor's second write is fire and forget: it runs on its own goroutine and is never joined with the existing one. If the bridge queue is slow or missing, the monitor counts a failure and moves on; the write to the mit-region queue is not delayed by a millisecond. That is the entire change on the host side.</p>
 
         <h2>Turning a counter map into typed records</h2>
         <p>The message is a flat <code>map[string]float64</code>. ClickHouse wants columns. Something has to decide which key is which, and that decision is most of the bridge.</p>
@@ -254,7 +255,7 @@ ORDER BY (..., metric_name)</code></pre>
         <table>
           <thead><tr><th>Chose</th><th>Over</th><th>Gave up</th></tr></thead>
           <tbody>
-            <tr><td>a third queue write and a new service</td><td>dual-write in the forwarder</td><td>one more thing to deploy and alarm on; one more copy of every message in SQS</td></tr>
+            <tr><td>a second queue write and a new service</td><td>dual-write in the forwarder</td><td>one more thing to deploy and alarm on; one more copy of every message in SQS</td></tr>
             <tr><td>at-least-once via visibility timeout</td><td>exactly-once machinery</td><td>duplicates are normal; exact queries need <code>FINAL</code></td></tr>
             <tr><td>dedup at read/merge time in ClickHouse</td><td>dedup in the bridge</td><td>storage holds duplicates until a merge; the bridge stays stateless</td></tr>
             <tr><td>typed tables plus a generic catch-all</td><td>one key-value table</td><td>schema changes need a new topic version for typed columns</td></tr>
