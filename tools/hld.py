@@ -242,20 +242,24 @@ def netlab():
 
 def bridge():
     d = D("bridge", "High-level design: scrubber metrics bridge",
-          "The monitor on each scrubbing host writes each message to the mit-region queue, where a forwarder feeds the existing aggregation pipeline, and a second copy to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.",
+          "The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline, and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.",
           760, 380)
-    d.node("mon", 16, 110, 124, 76, "monitor\nper host\nevery 15 s", "hook")
-    d.node("mq", 220, 25, 132, 50, "mit-region\nqueue", "store")
-    d.node("fw", 400, 22, 150, 56, "forwarder\nto owning region", "ext")
-    d.node("agg", 590, 18, 160, 64, "aggregation pipeline\n1-minute blobs\nrate splitting", "ext")
-    d.node("bq", 220, 192, 132, 56, "bridge queue\nretry after 30 s", "store")
-    d.node("dlq", 220, 306, 132, 44, "DLQ", "store")
-    d.node("br", 400, 184, 150, 72, "bridge (Go)\ndecode · classify\npublish, then ack")
-    d.node("k", 590, 184, 160, 72, "Kafka\n5 protobuf topics", "store")
-    d.node("ch", 590, 296, 160, 64, "ClickHouse\ndedup tables", "store")
-    d.node("g", 400, 300, 150, 56, "Grafana\n+ netflow join", "ext")
-    d.edge("mon.r2", "mq.l", "awaited", via=[(188, 125), (188, 50)], lpos=(188, 88))
-    d.edge("mon.r8", "bq.l", "async", dashed=True, via=[(188, 171), (188, 220)], lpos=(188, 196))
+    d.node("mon", 16, 120, 124, 76, "monitor\nper host\nevery 15 s", "hook")
+    d.node("sq", 220, 12, 132, 46, "shield queue", "store")
+    d.node("sc", 400, 10, 150, 50, "shield consumer\nnot touched", "ext")
+    d.node("mq", 220, 82, 132, 50, "mit-region\nqueue", "store")
+    d.node("fw", 400, 79, 150, 56, "forwarder\nto owning region", "ext")
+    d.node("agg", 590, 75, 160, 64, "aggregation pipeline\n1-minute blobs\nrate splitting", "ext")
+    d.node("bq", 220, 200, 132, 56, "bridge queue\nretry after 30 s", "store")
+    d.node("dlq", 220, 312, 132, 44, "DLQ", "store")
+    d.node("br", 400, 192, 150, 72, "bridge (Go)\ndecode · classify\npublish, then ack")
+    d.node("k", 590, 192, 160, 72, "Kafka\n5 protobuf topics", "store")
+    d.node("ch", 590, 300, 160, 64, "ClickHouse\ndedup tables", "store")
+    d.node("g", 400, 304, 150, 56, "Grafana\n+ netflow join", "ext")
+    d.edge("mon.r2", "sq.l", "awaited", via=[(188, 135), (188, 35)], lpos=(188, 72))
+    d.edge("mon.r4", "mq.l", via=[(188, 150), (188, 107)])
+    d.edge("mon.r8", "bq.l", "async", dashed=True, via=[(188, 181), (188, 228)], lpos=(188, 205))
+    d.edge("sq.r", "sc.l")
     d.edge("mq.r", "fw.l")
     d.edge("fw.r", "agg.l")
     d.edge("bq.r", "br.l", "poll")
@@ -263,7 +267,7 @@ def bridge():
     d.edge("br.r", "k.l")
     d.edge("k.b", "ch.t", "Kafka engine")
     d.edge("ch.l", "g.r")
-    return d, "High-level design. The existing path is untouched: the monitor's second write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it."
+    return d, "High-level design. The existing path is untouched: the monitor's third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it."
 
 
 POSTS = {"container-firewall": firewall, "mini-edge": edge, "gatebot-lite": gatebot,
