@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rate limiting a flood that looks like 40,000 polite flows — Oroghene Emudainohwo</title>
+  <meta name="description" content="A deep dive on Flow Gating: per-flow rate limiting in XDP where the operator chooses what a flow is. Why the shared token bucket lost to per-CPU EMA buckets, the threshold dilemma per-worker limits can't escape, a coordinator that fixes it, eight problems in the original design, the bugs I hit (including one that took Docker down twice), and what I'd do differently.">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="alternate" type="application/rss+xml" title="Blog — Oroghene Emudainohwo" href="https://oroghene.me/feed.xml">
+  <script src="../site/theme.js"></script>
+  <script src="../site/editor.js" defer></script>
+  <script src="../site/post.js" defer></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../site/site.css">
+</head>
+<body>
+  <header class="top">
+    <nav aria-label="Site">
+      <a href="../index.html">Home</a>
+      <a href="../blog.html">Blog</a>
+    </nav>
+    <button type="button" id="theme" aria-label="Switch color theme">Dark</button>
+  </header>
+
+  <main class="page">
+    <article class="article">
+      <h1>Rate limiting a flood that looks like 40,000 polite flows</h1>
+      <time datetime="2026-12-17">Dec 17, 2026</time>
+      <span class="meta">30 min read · <span class="level" title="Senior: assumes systems depth, e.g. kernel networking or performance work">Senior</span></span>
+      <div class="body">
+        <p>One attacker sends a million packets per second at a game server. Every packet has the same source IP and the same destination, but a different source port each time. The DDoS scrubber in front of the server has a per-flow rate limiter, and a flow there is the 5-tuple. To that limiter the attack looks like 40,000 different connections, each one sending about 25 packets per second, all well-behaved. It lets every packet through. Flow Gating is the fix: a rate limiter where the operator chooses what a flow is. Say "source IP plus destination IP", and those 40,000 small flows become the one large flow they really are.</p>
+        <figure class="hld">
+<svg viewBox="0 0 760 430" role="img" aria-labelledby="hld-flowgate-t hld-flowgate-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-flowgate-t">High-level design: Flow Gating</title><desc id="hld-flowgate-d">Packets from one source with random source ports reach the scrubber. The NIC&#x27;s RSS spreads them over CPUs by the full 5-tuple; each CPU is a worker running the same XDP program: a first-match ACL, then for FLOW_GATE rules a SipHash over only the selected fields (here source and destination IP) into the worker&#x27;s own bucket array, an EMA per flow. Under the limit the packet passes; over it, DROP mode drops it. The operator PUTs a JSON config to the agent, which writes rules into an unused slot and flips it. In phase 2 workers report heavy flows over a ring buffer and the agent&#x27;s coordinator writes back a drop probability per flow. Prometheus and Grafana read the agent&#x27;s metrics.</desc>
+<defs><marker id="hld-flowgate-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="330" y="14" width="250" height="286" rx="10"/>
+<text class="gt" x="340" y="30">each CPU = one worker (XDP)</text>
+<path class="edge" d="M146,186 L178,186" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M298,186 L314,186 L314,69 L350,69" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M455,94 L455,124" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M455,174 L455,204" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M560,226 L587,226 L587,216 L614,216" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M560,254 L587,254 L587,268 L614,268" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M146,378 L350,378" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M413,276 L413,344" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M497,344 L497,276" marker-end="url(#hld-flowgate-a)"/>
+<path class="edge" d="M560,378 L614,378" marker-end="url(#hld-flowgate-a)"/>
+<rect class="node ext" x="16" y="150" width="130" height="72" rx="6"/>
+<text x="81" y="174" text-anchor="middle">attack</text>
+<text class="sub" x="81" y="190" text-anchor="middle">1 source IP</text>
+<text class="sub" x="81" y="206" text-anchor="middle">40,000 ports</text>
+<rect class="node hook" x="178" y="150" width="120" height="72" rx="6"/>
+<text x="238" y="174" text-anchor="middle">NIC RSS</text>
+<text class="sub" x="238" y="190" text-anchor="middle">Toeplitz over</text>
+<text class="sub" x="238" y="206" text-anchor="middle">the 5-tuple</text>
+<rect class="node hook" x="350" y="44" width="210" height="50" rx="6"/>
+<text x="455" y="65" text-anchor="middle">ACL, first match</text>
+<text class="sub" x="455" y="81" text-anchor="middle">FLOW_GATE, ALLOW</text>
+<rect class="node hook" x="350" y="124" width="210" height="50" rx="6"/>
+<text x="455" y="145" text-anchor="middle">flow hash</text>
+<text class="sub" x="455" y="161" text-anchor="middle">SipHash(SIP, DIP)</text>
+<path class="node store" d="M350,209 a105.0,5 0 0 0 210,0 a105.0,5 0 0 0 -210,0 v62 a105.0,5 0 0 0 210,0 v-62"/>
+<text x="455" y="231" text-anchor="middle">own bucket array</text>
+<text class="sub" x="455" y="247" text-anchor="middle">EMA per flow</text>
+<text class="sub" x="455" y="263" text-anchor="middle">no atomics</text>
+<rect class="node ext" x="614" y="196" width="130" height="40" rx="6"/>
+<text x="679" y="220" text-anchor="middle">pass</text>
+<rect class="node ext" x="614" y="248" width="130" height="40" rx="6"/>
+<text x="679" y="272" text-anchor="middle">XDP_DROP</text>
+<rect class="node ext" x="16" y="348" width="130" height="60" rx="6"/>
+<text x="81" y="374" text-anchor="middle">operator</text>
+<text class="sub" x="81" y="390" text-anchor="middle">JSON config</text>
+<rect class="node box" x="350" y="344" width="210" height="68" rx="6"/>
+<text x="455" y="366" text-anchor="middle">flowgate-agent</text>
+<text class="sub" x="455" y="382" text-anchor="middle">rule slots · generations</text>
+<text class="sub" x="455" y="398" text-anchor="middle">coordinator (phase 2)</text>
+<rect class="node ext" x="614" y="352" width="130" height="52" rx="6"/>
+<text x="679" y="374" text-anchor="middle">Prometheus</text>
+<text class="sub" x="679" y="390" text-anchor="middle">Grafana</text>
+<rect class="lblbg" x="288" y="119" width="52" height="13" rx="3"/>
+<text class="lbl" x="314" y="129" text-anchor="middle">per CPU</text>
+<rect class="lblbg" x="567" y="195" width="40" height="13" rx="3"/>
+<text class="lbl" x="587" y="205" text-anchor="middle">under</text>
+<rect class="lblbg" x="570" y="273" width="33" height="13" rx="3"/>
+<text class="lbl" x="587" y="283" text-anchor="middle">over</text>
+<rect class="lblbg" x="209" y="369" width="77" height="13" rx="3"/>
+<text class="lbl" x="248" y="379" text-anchor="middle">PUT /config</text>
+<rect class="lblbg" x="387" y="301" width="52" height="13" rx="3"/>
+<text class="lbl" x="413" y="311" text-anchor="middle">reports</text>
+<rect class="lblbg" x="452" y="301" width="90" height="13" rx="3"/>
+<text class="lbl" x="497" y="311" text-anchor="middle">rules, drop p</text>
+<rect class="lblbg" x="558" y="369" width="58" height="13" rx="3"/>
+<text class="lbl" x="587" y="379" text-anchor="middle">/metrics</text>
+</svg>
+<figcaption>High-level design. RSS still spreads the attack over every CPU; the second hash, over only the fields the rule picks, puts it back into one flow on each of them. Each CPU keeps its own buckets, so no packet touches another CPU&#x27;s state.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
+
+        <p>This started as two design documents: a problem statement and a high-level design. To find out whether the design holds, I built it end to end on my laptop. The build has an XDP data plane, a Go control plane, a 256-worker simulator, a benchmark and a lab that sends traffic the way a NIC spreads it. Then I checked every claim in the documents against what the build measured. Several didn't survive. This post is the long version: the design, the options I weighed, the trade-off at the centre of it, the eight places the original design was wrong, the bugs I hit (one of them took Docker down twice), and what I'd do differently. Names are generic, and every number comes from my build, not from a production system.</p>
+
+        <h2>Why every existing defense lets it through</h2>
+        <p>A scrubber is a box that sits in front of the services it protects, at layer 2, and decides per packet: pass, drop, rate limit or shape. Packets reach one of its hosts by ECMP. Inside a host, the NIC spreads them over worker cores with <strong>RSS</strong> (receive side scaling): a Toeplitz hash of the 5-tuple, looked up in an indirection table, picks the core. Each worker processes its own packets independently, and nothing keeps connection state.</p>
+        <p>Here is the attack in numbers, the same ones my simulator uses:</p>
+        <ul>
+          <li>1 Mpps from one source IP to one game server on port 25565;</li>
+          <li>source ports drawn at random from 40,000 values, so about 25 pps per 5-tuple;</li>
+          <li>8 hosts × 32 workers = 256 workers, so each worker sees about 3,900 pps of the attack, spread over around 150 different 5-tuples.</li>
+        </ul>
+        <p>The attacker also completes the TCP handshake first, then floods with PSH+ACK packets. That one detail defeats most of the toolbox:</p>
+        <table>
+          <thead><tr><th>Defense</th><th>Why it misses</th></tr></thead>
+          <tbody>
+            <tr><td>Flow limiter</td><td>Its flow is the RSS 5-tuple. At 25 pps per 5-tuple, nothing comes close to a 20 kpps limit. It's also global rather than per rule, so it can't be tuned for one customer, and a limit tight enough to matter would hit legitimate large flows such as uploads.</td></tr>
+            <tr><td>Rate-based IP sets</td><td>They collect sources over a threshold into a blocklist, and collecting takes tens of seconds. The attacks come in bursts under a minute long, repeated for weeks. Once listed, a source is blocked outright, with no rate limit.</td></tr>
+            <tr><td>SYN proxy, SYN throttle</td><td>The handshake is real, so there is nothing to catch.</td></tr>
+            <tr><td>Known-offender lists</td><td>They matched only about a third of the attack traffic.</td></tr>
+            <tr><td>Endpoint throttling</td><td>Indiscriminate and late: it slows everyone, after the damage is done.</td></tr>
+          </tbody>
+        </table>
+        <p>The protected services start to degrade at tens of thousands of pps, three to four orders of magnitude below the attack's peak. So "drop most of it" isn't good enough. The gate has to get nearly all of it, quickly, without touching the legitimate players next to it.</p>
+
+        <h2>Goals and non-goals</h2>
+        <p>From the problem statement:</p>
+        <ul>
+          <li>A configurable hash key per ACL rule (any mix of SIP, DIP, SP, DP), covering PSH+ACK, ACK, connection and SYN floods.</li>
+          <li>Rate limit attack traffic; let legitimate traffic through, with under 0.1% false positives after tuning.</li>
+          <li>Change the hash key, threshold or mode without interrupting service or losing packets.</li>
+          <li>Run at line rate, with under 5% added latency per packet, and bring attack impact under 1 second.</li>
+          <li>Support COUNT mode for baselining before DROP.</li>
+        </ul>
+        <p>Non-goals: replacing the IP sets (this complements them), changing NICs, automatic threshold tuning, IPv6 and protocol-aware limits.</p>
+
+        <h2>The idea: two hashes</h2>
+        <p>The whole feature rests on one decision: <strong>stop using the RSS hash as the flow's identity.</strong> RSS keeps doing its job, spreading packets over workers by the full 5-tuple so the load stays even. Then each worker computes a second, independent hash over only the fields the rule selects. With <code>SIP+DIP</code>, every attack packet lands in the same flow on every worker.</p>
+        <figure class="hld extra">
+<svg viewBox="0 0 760 300" role="img" aria-labelledby="hld-fg-two-t hld-fg-two-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-fg-two-t">Two hashes: RSS and the flow gate</title><desc id="hld-fg-two-d">Three packets from the same source IP with different source ports. RSS hashes the full 5-tuple and sends them to three different workers. Each worker sees about 150 five-tuples at 25 pps each, so a flow limiter keyed by the 5-tuple passes them all; the flow gate hashes only source and destination IP and sees one flow at about 3,900 pps on every worker, over its limit.</desc>
+<defs><marker id="hld-fg-two-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<path class="edge" d="M580,56 L616,56" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M580,150 L616,150" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M580,244 L616,244" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M186,56 L204,56 L204,126 L222,126" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M186,150 L222,150" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M186,244 L204,244 L204,174 L222,174" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M334,126 L352,126 L352,56 L370,56" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M334,150 L370,150" marker-end="url(#hld-fg-two-a)"/>
+<path class="edge" d="M334,174 L352,174 L352,244 L370,244" marker-end="url(#hld-fg-two-a)"/>
+<rect class="node ext" x="16" y="34" width="170" height="44" rx="6"/>
+<text x="101" y="60" text-anchor="middle">SIP A, port 10000</text>
+<rect class="node box" x="370" y="24" width="210" height="64" rx="6"/>
+<text x="475" y="44" text-anchor="middle">worker 5</text>
+<text class="sub" x="475" y="60" text-anchor="middle">limiter: 25 pps/flow</text>
+<text class="sub" x="475" y="76" text-anchor="middle">gate: 3,900 pps</text>
+<rect class="node hook" x="616" y="30" width="128" height="52" rx="6"/>
+<text x="680" y="52" text-anchor="middle">limiter: pass</text>
+<text class="sub" x="680" y="68" text-anchor="middle">gate: over</text>
+<rect class="node ext" x="16" y="128" width="170" height="44" rx="6"/>
+<text x="101" y="154" text-anchor="middle">SIP A, port 10001</text>
+<rect class="node box" x="370" y="118" width="210" height="64" rx="6"/>
+<text x="475" y="138" text-anchor="middle">worker 127</text>
+<text class="sub" x="475" y="154" text-anchor="middle">limiter: 25 pps/flow</text>
+<text class="sub" x="475" y="170" text-anchor="middle">gate: 3,900 pps</text>
+<rect class="node hook" x="616" y="124" width="128" height="52" rx="6"/>
+<text x="680" y="146" text-anchor="middle">limiter: pass</text>
+<text class="sub" x="680" y="162" text-anchor="middle">gate: over</text>
+<rect class="node ext" x="16" y="222" width="170" height="44" rx="6"/>
+<text x="101" y="248" text-anchor="middle">SIP A, port 10002</text>
+<rect class="node box" x="370" y="212" width="210" height="64" rx="6"/>
+<text x="475" y="232" text-anchor="middle">worker 243</text>
+<text class="sub" x="475" y="248" text-anchor="middle">limiter: 25 pps/flow</text>
+<text class="sub" x="475" y="264" text-anchor="middle">gate: 3,900 pps</text>
+<rect class="node hook" x="616" y="218" width="128" height="52" rx="6"/>
+<text x="680" y="240" text-anchor="middle">limiter: pass</text>
+<text class="sub" x="680" y="256" text-anchor="middle">gate: over</text>
+<rect class="node hook" x="222" y="110" width="112" height="80" rx="6"/>
+<text x="278" y="138" text-anchor="middle">RSS</text>
+<text class="sub" x="278" y="154" text-anchor="middle">Toeplitz</text>
+<text class="sub" x="278" y="170" text-anchor="middle">full 5-tuple</text>
+</svg>
+<figcaption>Two hashes. RSS keeps spreading the attack over every worker by the full 5-tuple. The flow limiter, keyed by that same 5-tuple, sees tiny flows everywhere; the gate, keyed by SIP+DIP, sees the same big flow on every worker.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
+        <p>That second hash is <strong>SipHash-2-4 with a random key per boot</strong>, not a fast unkeyed hash. The flow table is a fixed array indexed by hash bits. If an attacker could compute the hash, they could pick sources that collide with a victim's bucket and share its limit. Keying makes that impossible, and it costs most of the per-packet budget (the benchmark section has the numbers). Besides the selected fields, the hash input includes the rule id and the rule's <em>configuration generation</em>. Two rules never share a bucket's meaning, and a rule whose hash key changes starts on fresh buckets instead of inheriting numbers that described other flows.</p>
+
+        <h2>Why not one shared bucket per flow</h2>
+        <p>The obvious design is exact and simple: one global array of token buckets, shared by every worker, updated with atomic compare-and-swap. It's what the high-level design describes, and the first implementation used it. It's correct and gives true global limits. It is also slowest exactly when it matters.</p>
+        <p>During an attack, every worker hits the <em>same</em> bucket, because that is the point of the feature. Every CAS needs the cache line holding that bucket in exclusive state, so the line moves from core to core on every packet. The original implementation saw per-packet processing go from nanoseconds to microseconds. I rebuilt both designs in a benchmark (<code>fgbench</code>): threads loop over pre-built packets, and each computes the flow hash and runs the gate. Total throughput on an Apple M1, best of 3:</p>
+        <table>
+          <thead><tr><th>Traffic</th><th>Workers</th><th>Hash only</th><th>Shared atomics</th><th>Per-worker EMA</th></tr></thead>
+          <tbody>
+            <tr><td>one flow (the attack)</td><td>1</td><td>44 Mpps</td><td>34 Mpps</td><td>40 Mpps</td></tr>
+            <tr><td>one flow</td><td>4</td><td>175</td><td>127</td><td>159</td></tr>
+            <tr><td>one flow</td><td>8</td><td>236</td><td><strong>138</strong></td><td><strong>233</strong></td></tr>
+            <tr><td>many flows (2<sup>20</sup> buckets)</td><td>8</td><td>229</td><td>57</td><td>72</td></tr>
+          </tbody>
+        </table>
+        <p>On one flow, the shared array stops scaling at the contended cache line: about 130 Mpps, however many cores you add. The per-worker version stays within 1% of the hash-only ceiling. An M1 is a gentle place to measure this: all 8 cores are on one chip. On a two-socket server, the same line would cross sockets on every packet, so I'd expect the gap to be wider; I haven't measured it.</p>
+        <p>The "many flows" row matters too, and I'll come back to it. With fully random sources, both designs are bound by cache misses into a 16 MiB array, and the gate's own logic barely shows.</p>
+
+        <h2>The per-worker EMA gate</h2>
+        <p>Each worker owns its own bucket array and never touches another worker's. In XDP that is a <code>BPF_MAP_TYPE_PERCPU_ARRAY</code>: the kernel gives each CPU its own copy of the array and hands every program the local one. No atomics, no shared lines, no locks.</p>
+        <pre><code>struct fg_bucket {        // 16 bytes, 4 per cache line
+    u32 tag;              // high 32 bits of the flow hash | 1  (0 = empty)
+    u32 ema;              // packets per period, Q8 fixed point
+    u32 last_tick;        // when it was last updated (wraps safely)
+    u32 last_report;      // phase 2: report epoch
+};</code></pre>
+        <p>Per packet, in one header (<code>include/flowgate.h</code>) that the XDP program, the simulator, the benchmark and the unit tests all compile, so the simulator's numbers come from the code that runs in the kernel:</p>
+        <pre><code>h      = SipHash(key, selected fields, rule_id, gen)
+b      = my_buckets[h &amp; mask]
+claim  : if b.tag != tag(h): take it if empty or cooled below half the limit,
+         otherwise share it and count a collision
+age    : n = tick - b.last_tick;   b.ema = b.ema * (255/256)^n   (one table lookup)
+gate   : if b.ema + 1 packet &gt; limit: OVER   (and add nothing)
+         else: b.ema += 1 packet; PASS
+OVER   : DROP mode drops it; COUNT mode counts it and lets it through</code></pre>
+        <p>Five decisions hide in those lines.</p>
+
+        <h3>1. Why an EMA</h3>
+        <p>I considered four kinds of per-flow state:</p>
+        <table>
+          <thead><tr><th>State</th><th>Per bucket</th><th>Packet path</th><th>Problem</th></tr></thead>
+          <tbody>
+            <tr><td>Token bucket (per worker)</td><td>tokens, timestamp</td><td>elapsed × rate, a multiply and a clamp</td><td>Fine, but it punishes micro-bursts of legitimate traffic exactly at the bucket size, and it needs a refill rate and a burst size tuned together</td></tr>
+            <tr><td>Fixed-window counter</td><td>count, window start</td><td>increment, reset on a new window</td><td>Lets through 2× the limit across a window edge; the flow limiter's 10 ms reset period has the same edge</td></tr>
+            <tr><td>Sliding log</td><td>timestamps</td><td>append, trim</td><td>Unbounded state per flow; impossible at line rate</td></tr>
+            <tr><td><strong>EMA</strong></td><td>one number, one tick</td><td>multiply by a table entry, add</td><td>Approximate: about one period to converge</td></tr>
+          </tbody>
+        </table>
+        <p>The EMA needs one 32-bit number per flow, and its update is a multiply and an add, with no division. It smooths micro-bursts by construction. Attacks are sustained, so "approximate, converges in one period" costs little where it matters.</p>
+
+        <h3>2. Units: one tick is a 256th of a period</h3>
+        <p>Every tick multiplies the bucket by 255/256, and every packet adds one. At a steady rate of <em>r</em> packets per tick, the bucket settles where the decay equals the input: <code>ema = 255·r ≈ 256·r</code>. If one tick lasts <em>period / 256</em>, then 256·r is just <strong>packets per period</strong>. So the threshold can be written in the operator's own units: the high-level design's <code>max_packets_per_period</code>, or <code>max_pps</code>. The design doc gave no units for the EMA at all, and that gap is where two of its bugs came from (more on that below).</p>
+        <p>Ticks are powers of two of nanoseconds (<code>tick = now_ns &gt;&gt; shift</code>), so the packet path never divides. That means the period rounds to a power of two: 60 s becomes 68.7 s. The agent scales the limit to keep the <em>rate</em> the operator asked for, and reports the effective period back. The value is Q8 fixed point (one packet = 256) so small limits keep their precision.</p>
+
+        <h3>3. Decay by the time that passed, not once</h3>
+        <p>The design's pseudocode decays when <code>now - last_update &gt; decay_threshold</code>, by one step of 255/256. One step, however long the gap. A flow that went quiet for a minute comes back with 99.6% of its old value, and its next packets are dropped as if it had never stopped. The fix is to decay by (255/256)<sup>n</sup> for n elapsed ticks. Computing a power on the packet path is out of the question, so a generated 4,096-entry table of (255/256)<sup>n</sup> in Q32 does it in one multiply. Past 4,096 ticks the bucket is zero: e<sup>−16</sup> of a 32-bit value is about two packets.</p>
+
+        <h3>4. A limiter, not an on/off switch</h3>
+        <p>The pseudocode adds 1 for every packet and drops if the EMA is over the threshold. If the bucket counts every offered packet, a flow offering 10× its limit keeps its bucket at 10× and gets <strong>nothing</strong> through, for as long as it stays above. That is a block, not a rate limit. It also breaks the goal of letting legitimate traffic keep flowing. So my bucket counts <strong>admitted</strong> packets: an over-limit packet adds nothing. The bucket hovers at the limit, and the flow keeps getting exactly its limit through. A unit test checks this: a flow offering 10× gets 512 ±5% packets per 512-packet period.</p>
+        <p>This choice has a second payoff. COUNT mode now runs the identical state machine as DROP and only skips the drop. The packets COUNT marks "over" are exactly the ones DROP would drop, so a COUNT baseline predicts DROP. Switching the mode keeps the buckets: the generation doesn't change, so nothing resets.</p>
+
+        <h3>5. Collisions: share, don't evict</h3>
+        <p>The low hash bits pick the bucket and the high 32 bits are a tag. When a different flow already holds the bucket, there are two options. Evicting means two colliding attack flows keep resetting each other and both stay under the limit: an evasion. Sharing means a legitimate flow that collides with an attack flow is limited along with it: collateral damage. I chose a middle path. A holder that has cooled below half the limit is evicted; a hot holder is shared, and the collision is counted. Keyed hashing means an attacker can't aim for this. The bucket count makes it rare, and the <code>collisions</code> counter shows when it isn't.</p>
+
+        <h2>The trade-off at the centre: the threshold dilemma</h2>
+        <p>Here's the catch with per-worker enforcement: each worker applies the limit on its own. A <code>SIP+DIP</code> flow made of many 5-tuples is spread by RSS over every worker, so it gets <em>limit × workers</em> in total. A flow made of one 5-tuple, such as a big upload on one connection, sits on <em>one</em> worker and gets <em>limit</em>. The same limit means a 256× different allowance depending on how RSS cut the flow.</p>
+        <p>The problem statement's answer is a formula: <code>threshold = (P99.9 × safety factor) / workers</code>. It divides a per-source allowance across the workers. That works only if legitimate traffic also spreads over every worker. In the common case it doesn't: a game client is one connection, so it sits on one worker. My simulator shows what happens: 2,000 legitimate clients at 50 pps each, a 5 kpps allowance per source, split over 256 workers.</p>
+        <table>
+          <thead><tr><th>Engine (256 workers)</th><th>Attack admitted</th><th>Legit dropped</th></tr></thead>
+          <tbody>
+            <tr><td>flow limiter, 5-tuple, 20 kpps per worker</td><td>1,000,000 pps (100%)</td><td>0%</td></tr>
+            <tr><td>phase 1, SIP+DIP, 400 pps per worker</td><td>102,392 pps (10.2%)</td><td>0%</td></tr>
+            <tr><td>phase 1, SIP+DIP, 5 kpps split over 256</td><td>4,999 pps (0.5%)</td><td><strong>51.3%</strong></td></tr>
+          </tbody>
+        </table>
+        <p>The split formula gives each worker 19.5 pps, a single 50 pps client is cut to 19.5, and half of all legitimate traffic disappears. What works in phase 1 is a per-worker threshold that sits <strong>between the highest rate a legitimate flow puts on a single worker and the attack's rate divided by the number of workers</strong>. In the example, that's between 50 and 3,900: 400 pps per worker lets every client through and holds the attack to 10%. That gap is wide for the attacks this feature exists for: many low-rate clients against single-IP floods spread by random ports. The source design puts it at about 80% of use cases.</p>
+        <p>The other 20% is where the gap closes. Add one legitimate upload at 50 kpps on one connection:</p>
+        <table>
+          <thead><tr><th>Engine</th><th>Attack admitted</th><th>Upload dropped</th></tr></thead>
+          <tbody>
+            <tr><td>phase 1, 400 pps per worker</td><td>102,392 pps (10.2%)</td><td><strong>98.9%</strong></td></tr>
+            <tr><td>phase 1, 60 kpps per worker</td><td>1,000,000 pps (100%)</td><td>0%</td></tr>
+          </tbody>
+        </table>
+        <p>There's no per-worker number that does both. Admitting the upload needs a limit of at least 50,000 on its worker; stopping the flood needs a limit under 3,900 on every worker. That's the dilemma, and no tuning gets out of it. The limit has to mean the same thing wherever RSS put the flow, which means somebody has to see the whole flow.</p>
+
+        <h2>Phase 2: a coordinator that sees the whole flow</h2>
+        <figure class="hld extra">
+<svg viewBox="0 0 760 330" role="img" aria-labelledby="hld-fg-p2-t hld-fg-p2-d" xmlns="http://www.w3.org/2000/svg">
+<title id="hld-fg-p2-t">Phase 2: coordinator</title><desc id="hld-fg-p2-d">Each worker&#x27;s bucket meters the flow&#x27;s offered rate over 100 ms. Workers report flows above G divided by twice the worker count, once per epoch. The coordinator sums the latest report from each worker every 50 ms to get the global offered rate O, and when O exceeds the limit G it writes a drop probability p = 1 - G/O into the overlay map, which every worker reads for that flow.</desc>
+<defs><marker id="hld-fg-p2-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
+<rect class="grp" x="16" y="14" width="300" height="300" rx="10"/>
+<text class="gt" x="26" y="30">workers (each CPU)</text>
+<path class="edge" d="M296,78 L380,78 L380,93 L440,93" marker-end="url(#hld-fg-p2-a)"/>
+<path class="edge" d="M296,162 L380,162 L380,118 L440,118" marker-end="url(#hld-fg-p2-a)"/>
+<path class="edge" d="M296,246 L400,246 L400,143 L440,143" marker-end="url(#hld-fg-p2-a)"/>
+<path class="edge" d="M540,160 L540,230" marker-end="url(#hld-fg-p2-a)"/>
+<path class="edge" d="M540,290 L540,304 L166,304 L166,276" marker-end="url(#hld-fg-p2-a)"/>
+<rect class="node box" x="36" y="48" width="260" height="60" rx="6"/>
+<text x="166" y="66" text-anchor="middle">CPU 0</text>
+<text class="sub" x="166" y="82" text-anchor="middle">offered EMA, 100 ms</text>
+<text class="sub" x="166" y="98" text-anchor="middle">own buckets</text>
+<rect class="node box" x="36" y="132" width="260" height="60" rx="6"/>
+<text x="166" y="150" text-anchor="middle">CPU 1</text>
+<text class="sub" x="166" y="166" text-anchor="middle">offered EMA, 100 ms</text>
+<text class="sub" x="166" y="182" text-anchor="middle">own buckets</text>
+<rect class="node box" x="36" y="216" width="260" height="60" rx="6"/>
+<text x="166" y="234" text-anchor="middle">CPU N</text>
+<text class="sub" x="166" y="250" text-anchor="middle">offered EMA, 100 ms</text>
+<text class="sub" x="166" y="266" text-anchor="middle">own buckets</text>
+<rect class="node box" x="440" y="76" width="200" height="84" rx="6"/>
+<text x="540" y="106" text-anchor="middle">coordinator</text>
+<text class="sub" x="540" y="122" text-anchor="middle">O = sum of latest</text>
+<text class="sub" x="540" y="138" text-anchor="middle">reports, every 50 ms</text>
+<path class="node store" d="M440,235 a100.0,5 0 0 0 200,0 a100.0,5 0 0 0 -200,0 v50 a100.0,5 0 0 0 200,0 v-50"/>
+<text x="540" y="259" text-anchor="middle">overlay map</text>
+<text class="sub" x="540" y="275" text-anchor="middle">flow -&gt; p = 1 - G/O</text>
+<rect class="lblbg" x="322" y="51" width="115" height="13" rx="3"/>
+<text class="lbl" x="380" y="61" text-anchor="middle">report if &gt;= G/2W</text>
+<rect class="lblbg" x="520" y="186" width="40" height="13" rx="3"/>
+<text class="lbl" x="540" y="196" text-anchor="middle">O &gt; G</text>
+<rect class="lblbg" x="277" y="295" width="153" height="13" rx="3"/>
+<text class="lbl" x="353" y="305" text-anchor="middle">drop with probability p</text>
+</svg>
+<figcaption>Phase 2. Workers keep their own buckets and speed; the coordinator only sums reports and pushes back one number per heavy flow, so the flow&#x27;s admitted total is G however RSS spread it.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+</figure>
+        <p>Workers keep their buckets and their speed, but in phase 2 each bucket meters the <em>offered</em> rate. Workers report flows above a floor; a coordinator sums them and pushes back a drop probability. In the lab the coordinator runs inside the agent and coordinates the CPUs of one host. Across a rack it's the same algorithm, with reports going over the network. Every piece of it was a decision:</p>
+        <ul>
+          <li><strong>Offered, not admitted.</strong> To compute how much to drop, the coordinator needs the real rate. Each worker drops with probability <code>p = 1 − G/O</code>, where O is the global offered rate and G the limit, so the flow's admitted total is O × (1 − p) = G, however it was spread.</li>
+          <li><strong>A probability, not a verdict.</strong> Telling every worker "drop this flow" would admit zero; telling them "drop above your share" brings back the dilemma. A probability needs no per-worker share at all. Its cost: the dropped packets are random rather than a clean tail, which TCP would feel as random loss. For a flow over its global limit, that's acceptable.</li>
+          <li><strong>The report floor is G / (2W).</strong> If a flow's global rate exceeds G, at least one worker sees at least G/W, so every flow that matters is reported. Workers under the floor go missing from the sum, but together they contribute less than W × G/(2W) = G/2. The floor also keeps report volume tied to heavy flows instead of to every flow.</li>
+          <li><strong>A 100 ms meter, not the operator's period.</strong> More on this below; it was a measured decision.</li>
+          <li><strong>Epochs, a TTL and hysteresis.</strong> Reports go out once per ~67 ms epoch per bucket. The coordinator ticks every 50 ms and keeps each worker's latest report for two epochs. It releases a flow only below 90% of its limit, so a flow sitting right at the limit doesn't flap.</li>
+          <li><strong>Bootstrap.</strong> Before the coordinator answers, which takes one epoch plus the push, a worker caps the flow locally at G. A single worker can't exceed the global limit even before anyone has summed anything.</li>
+        </ul>
+        <p>The results, against an ideal: one exact global token bucket per flow, which is what the shared-atomics design computes, at its cost.</p>
+        <table>
+          <thead><tr><th>Engine (256 workers)</th><th>Attack admitted (steady)</th><th>Attack in its first second</th><th>Time to steady</th><th>Legit / upload dropped</th></tr></thead>
+          <tbody>
+            <tr><td>phase 2, 5 kpps global</td><td>4,978 pps (0.5%)</td><td>65,855</td><td>210 ms</td><td>0% / –</td></tr>
+            <tr><td>ideal global bucket, 5 kpps</td><td>5,000 pps</td><td>5,499</td><td>10 ms</td><td>0% / –</td></tr>
+            <tr><td>phase 2, 60 kpps global, with the upload</td><td>60,135 pps (6.0%)</td><td>129,247</td><td>150 ms</td><td>0% / <strong>0%</strong></td></tr>
+            <tr><td>ideal global bucket, 60 kpps</td><td>60,000 pps</td><td>65,999</td><td>10 ms</td><td>0% / 0%</td></tr>
+          </tbody>
+        </table>
+        <p>At steady state, phase 2 is within half a percent of the ideal, with phase 1's cost per packet. What it gives up is the start: one coordination loop (meter, report, sum, push) lets about 60,000 extra packets through in the first second. That's the price of not sharing a cache line.</p>
+        <p>One correction to the source here. The design said the coordinator would "recognise" a single high-rate flow and let it through. A global rate can't tell an upload from an attack; both are just numbers. What phase 2 actually fixes is that the limit <em>means the same thing wherever RSS put the flow</em>. With G = 60 kpps per source, the 50 kpps upload is under it and the 1 Mpps flood isn't, and neither result depends on worker counts. I'd rather say that plainly than promise a classifier that doesn't exist.</p>
+
+        <h2>Config, and changing it under traffic</h2>
+        <p>The agent accepts the high-level design's JSON exactly as written. Both of its examples are test fixtures, including the misspelled <code>"confg"</code> key, which it keeps accepting. It adds a few fields:</p>
+        <pre><code>{"mitigation_config": {
+  "flow_gate": {"max_pps": 500, "hash_key": "SIP+DIP", "mode": "DROP",
+                "enforcement": "per_worker"},
+  "network_acl": {"action": "ALLOW", "config": {"rules": [
+    {"name": "syn_gate", "dst": "10.99.0.1", "dst_port": "443",
+     "tcp_flags": {"syn": true, "mask": {"syn": true, "ack": true}},
+     "actions": ["FLOW_GATE", "ALLOW"],
+     "flow_gate": {"max_packets_per_period": 60, "period_seconds": 60,
+                   "hash_key": "SIP+DIP+DP"}},
+    {"name": "game", "dst": "10.99.0.1", "l4_proto": "tcp", "dst_port": "25565",
+     "actions": ["FLOW_GATE", "ALLOW"]}]}}}}</code></pre>
+        <ul>
+          <li><strong><code>enforcement</code></strong>: <code>per_worker</code> (phase 1), <code>split</code> (the problem statement's formula; the agent accepts it but warns exactly how much a single connection gets), or <code>global</code> (phase 2).</li>
+          <li><strong><code>mode</code></strong> defaults to <code>COUNT</code>. A new rule should baseline before it drops anything, as the operational workflow says. The trade-off: the high-level design's own example, deployed as written, only counts.</li>
+          <li><strong>A rule's <code>flow_gate</code></strong> overrides the top-level one field by field. That's the ACL-level granularity the flow limiter lacked: the SYN gate above uses <code>SIP+DIP+DP</code> and a 60-second window, while the game rule uses the defaults.</li>
+          <li><strong>SYN gating</strong> is just a rule: TCP flags with a mask (SYN set, ACK clear) and a long period. In the simulator it took a 200 kpps SYN flood from 20 sources to 0 pps at steady state, with 0.003% of legitimate packets dropped.</li>
+        </ul>
+        <p>Live reconfiguration had no mechanism in the source design: it only said configuration "supports dynamic updates". Mine uses <strong>two rule slots</strong>. The agent writes the new rules into the slot nobody reads, publishes that slot's rule count, then flips <code>active</code> with one aligned 4-byte store. A packet reads <code>active</code> once, so it sees one complete rule set, never a mix. The agent waits 10 ms before it rewrites the old slot, which is far longer than any packet takes, and caps reconfigs at about 100 per second. That's two separate map writes, not one: a single write of the whole config struct isn't atomic for a reader, which could see the new slot number with the old slot's rule count.</p>
+        <p>The <strong>generation</strong> decides what survives a reconfig. Rule ids are stable by name, so counters keep their history. The generation goes up only when the hash key, the period or the enforcement mode changes, because those change what a bucket means. A threshold change or COUNT→DROP keeps every bucket's state; a new hash key starts fresh. In the lab, 28 reconfigs during traffic lost zero packets.</p>
+
+        <h2>Getting it past the verifier</h2>
+        <p>The core header had to compile for both userspace and BPF: no libc, no unbounded loops. The decay table lives in <code>.rodata</code>, and the bucket mask is a <code>volatile const</code> the agent sets before loading, so the bucket count is a load-time choice. The first load failed:</p>
+        <pre><code>; return (fg_u32)(((fg_u64)ema * fg_decay[n]) &gt;&gt; 32);
+676: (0f) r4 += r5     ; R4=map_value(map=.rodata,...,umax=0x3fffffffc)
+677: (61) r4 = *(u32 *)(r4 +0)
+R4 unbounded memory access, make sure to bounds check any such access</code></pre>
+        <p>The C code checked <code>n &lt; 4096</code>. Clang checked it in register r6, then indexed the table with r5, a copy of <code>n</code> taken <em>before</em> the check, which the verifier knows nothing about. It's a classic. The fix is an empty <code>asm volatile</code> that makes <code>n</code> opaque to the optimiser, followed by <code>n &amp;= 4095</code>. Without the barrier the optimiser deletes the mask, because it knows the mask is redundant; the verifier doesn't. The barrier only exists under <code>#ifdef __bpf__</code>.</p>
+        <p>The rest of the kernel side was straightforward:</p>
+        <ul>
+          <li>per-CPU arrays for the buckets and the counters;</li>
+          <li>a ring buffer for phase 2 reports;</li>
+          <li>a hash map from flow hash to drop probability, written by the coordinator;</li>
+          <li><code>bpf_get_prandom_u32()</code> for the probabilistic drop;</li>
+          <li>the ACL as a bounded loop over 64 rule slots that breaks at the active count.</li>
+        </ul>
+
+        <h2>How I tested it: four layers</h2>
+        <table>
+          <thead><tr><th>Layer</th><th>What it proves</th><th>What it can't</th></tr></thead>
+          <tbody>
+            <tr><td>Unit tests (C and Go)</td><td>Test vectors for SipHash and Toeplitz (both match the published vectors); EMA steady state; limiter admits ±5%; decay across tick wrap; collision policy; config compiles to the exact 48-byte layout the kernel reads</td><td>Anything about traffic</td></tr>
+            <tr><td>Simulator (<code>fgsim</code>)</td><td>256 workers with ECMP and real Toeplitz RSS, packet by packet, through the same header. Compares the flow limiter, phase 1, phase 2 and an ideal global bucket; <code>--check</code> fails CI if an acceptance criterion breaks</td><td>Kernel behaviour, cost</td></tr>
+            <tr><td>Benchmark (<code>fgbench</code>)</td><td>Shared atomics vs per-worker buckets, as cores are added</td><td>The XDP path itself</td></tr>
+            <tr><td>Lab</td><td>The real XDP program, in COUNT and DROP, phase 1 and 2, SYN gating, live reconfig. Runs in CI on a real Ubuntu kernel too</td><td>Line rate: it's generic XDP on a veth in a VM</td></tr>
+          </tbody>
+        </table>
+        <p>The lab took the most thought. The gate's behaviour depends on how RSS spreads a flow over workers, and a veth has no RSS. But it has something just as useful: XDP on a veth runs on the CPU that <em>sent</em> the frame. So the traffic generator runs one sender thread pinned to each CPU, computes the Toeplitz hash of every frame's 4-tuple, and sends the frame from the thread that RSS would have picked. Random source ports are drawn until one maps to the sending thread. The result is a per-CPU split that matches a NIC's. A sink on the protected side counts what passed per traffic class. It uses AF_PACKET, whose taps run after generic XDP, so dropped packets never reach it.</p>
+        <p>The lab results, at half rate (a 100 kpps flood, 200 legitimate clients, a 10 kpps upload on one connection; 8 CPUs, 6-second runs):</p>
+        <table>
+          <thead><tr><th>Run</th><th>Attack passed</th><th>Legit passed</th><th>Upload passed</th></tr></thead>
+          <tbody>
+            <tr><td>COUNT, 500 pps per worker, SIP+DIP</td><td>100.00% (95.3% flagged "over")</td><td>100.00%</td><td>–</td></tr>
+            <tr><td>DROP, same rule</td><td>4.64% (8 × 500 = 4% expected)</td><td>100.00%</td><td>–</td></tr>
+            <tr><td>upload, phase 1, 500 pps per worker</td><td>4.63%</td><td>100.00%</td><td><strong>5.87%</strong></td></tr>
+            <tr><td>upload, phase 2, 30 kpps global</td><td>32.25% (30% expected)</td><td>100.00%</td><td><strong>100.00%</strong></td></tr>
+            <tr><td>SYN gating, 60 SYNs per period per worker</td><td>7.90%</td><td>100.00%</td><td>–</td></tr>
+            <tr><td>legit only, 28 live reconfigs</td><td>–</td><td>100.00%</td><td>–</td></tr>
+          </tbody>
+        </table>
+        <p>At full rate, a 200 kpps flood was held at 3,989 pps against an expected 8 × 500 = 4,000. On a 2-CPU CI runner at quarter rate, the same checks give 2.38% against 2% expected, and 62.7% against 60% in phase 2. The checks derive every expectation from the scenario's own constants and the CPU count, so the same script passes on a laptop and on a runner.</p>
+
+        <h2>Eight places the original design was wrong</h2>
+        <table>
+          <thead><tr><th>#</th><th>The design says</th><th>The problem</th><th>What I built</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>High-level design: shared token buckets, atomics, 65,536 buckets (768 KB). Problem statement: per-worker EMA, 2<sup>20</sup> buckets</td><td>The two documents describe different designs</td><td>Phase 1 follows the problem statement; the shared design survives as the benchmark's baseline</td></tr>
+            <tr><td>2</td><td>Decay once when <code>now − last &gt; threshold</code></td><td>One step however long the gap: an idle flow comes back nearly as hot</td><td>(255/256)<sup>n</sup> through a table</td></tr>
+            <tr><td>3</td><td>"Converges in ~256 packets"</td><td>The decay is per tick, not per packet; the time constant is 256 ticks, and one period's worth passes first</td><td>Tick = period / 256; detection time measured (130 ms in phase 1)</td></tr>
+            <tr><td>4</td><td>12 MB per worker</td><td>4 + 8 + 4 bytes × 2<sup>20</sup> is 16 MiB; ~640 MiB for a 40-worker host, which no cache holds</td><td>16-byte buckets, count chosen at load time, measured</td></tr>
+            <tr><td>5</td><td>Drop if the EMA is over the threshold, counting every packet</td><td>A flow above its limit is blocked completely, not limited</td><td>Count admitted packets; COUNT predicts DROP</td></tr>
+            <tr><td>6</td><td><code>(P99.9 × safety) / workers</code></td><td>Assumes legitimate traffic spreads over every worker; single connections lose 51%</td><td>The "between" rule for phase 1; <code>split</code> implemented, with a warning</td></tr>
+            <tr><td>7</td><td>The coordinator recognises single high-rate flows</td><td>A rate can't tell an upload from an attack</td><td>Global offered rate and drop probability; the claim restated</td></tr>
+            <tr><td>8</td><td>Thread safety through atomics; config "supports dynamic updates"</td><td>No mechanism for changing rules under traffic</td><td>Two slots, a flip, generations</td></tr>
+          </tbody>
+        </table>
+        <p>None of these are exotic. Most come from one missing sentence: what unit the EMA is in. Once I wrote that down, findings 2, 3 and 5 fell out of the algebra.</p>
+
+        <h2>The bugs I hit</h2>
+
+        <h3>1. A one-character bug that let 31% of the flood through</h3>
+        <p>The first simulator run passed every check except phase 2, which admitted 315,000 pps of a flood it should have held at 5,000. Tracing the coordinator showed the global sum alternating between the real rate and zero, epoch after epoch. Each bucket records the epoch of its last report, and zero means "never reported", so I'd written <code>(tick &gt;&gt; shift) | 1</code> to keep it non-zero. But <code>| 1</code> merges epochs 2k and 2k+1, so every worker reported only every <em>other</em> epoch: every 134 ms, against a 100 ms TTL. Half the time the coordinator saw nobody and released the flow. <code>+ 1</code> fixed it. This bug was in the shared header, so it would have shipped to the kernel. The simulator caught it because its acceptance checks have numbers in them, not just "it limits something".</p>
+
+        <h3>2. A 1-second meter that couldn't keep up</h3>
+        <p>With the epoch bug fixed, phase 2 held the flood at 6,939 pps against a 5,000 limit, and took 760 ms to settle. The offered-rate EMA had a 1-second time constant (the operator's period), so for the first seconds of an attack it reads low, the coordinator computes too small a drop probability, and too much gets through. Measured:</p>
+        <table>
+          <thead><tr><th>Meter period</th><th>Attack admitted (5 kpps limit)</th><th>Time to steady</th></tr></thead>
+          <tbody>
+            <tr><td>1 s</td><td>6,939 pps</td><td>760 ms</td></tr>
+            <tr><td>250 ms</td><td>5,023 pps</td><td>380 ms</td></tr>
+            <tr><td>100 ms</td><td>4,978 pps</td><td>210 ms</td></tr>
+          </tbody>
+        </table>
+        <p>Phase 2's bucket is only a meter, so its period doesn't have to be the operator's. It's now fixed at 100 ms. A shorter meter is noisier per worker, but the coordinator sums 256 of them, which averages the noise out.</p>
+
+        <h3>3. The lab took Docker Desktop down, twice</h3>
+        <p>The first full lab run worked. Then the Docker API started returning HTTP 500 and <code>docker info</code> hung. I restarted Docker Desktop, brought back the other stack it had stopped, and reran at half rate. It wedged again, this time after the run had finished. The containers themselves still answered; only Docker's backend was stuck, logging <code>connect tcp 192.168.65.7:2376: no route to host</code>. The backend had lost its own VM's network.</p>
+        <p>The cause was in my lab. The protected interface deliberately has no IP address, so that packets XDP passes would be counted by the sink and then dropped quietly by the stack. But a container's network namespace inherits <code>ip_forward=1</code> from Docker. A packet addressed to somewhere that isn't local isn't dropped; it's <em>forwarded</em>, out of the container's <code>eth0</code> into Docker's own network. Every flood packet the gate passed went there: up to 100,000 per second, in COUNT mode all of them. I had also written <code>sysctl ... || true</code> for an IPv6 setting. The slim image has no <code>sysctl</code> binary, so that line had been failing silently all along. The fix turns forwarding off on the interface through <code>/proc/sys</code>, with no <code>|| true</code>, and adds a blackhole route for the lab subnet as a second guard. Since the fix, Docker stays healthy through a complete demo run. Lesson: a traffic lab has to be closed by construction. "It has no IP, so the traffic goes nowhere" is a belief, not a mechanism.</p>
+
+        <h3>4. Smaller ones</h3>
+        <ul>
+          <li><strong>A misread result.</strong> Phase 2 in the lab showed the upload at 89% passed, though its drop probability was zero. The 89% came from comparing per-second rates taken from two processes at slightly different moments. Totals for the whole run said 100.00%. Every check now uses run totals.</li>
+          <li><strong>A failing check that wasn't a failure.</strong> At half rate a 30 kpps limit should pass 30% of a 100 kpps flood. It passed 32%, and my check, written for full rate, said "under 25%". The checks now compute their expectations from the scenario's constants and the CPU count.</li>
+          <li><strong>A noisy benchmark.</strong> The M1 mixes performance and efficiency cores, and even the hash-only baseline varied 3× between runs. I switched to total throughput, best of 3, with threads asking macOS for the performance cores.</li>
+          <li><strong>My own typo in a test vector.</strong> The second Toeplitz vector failed because I'd written 65.69.140.83 in hex wrong. The test was right to fail.</li>
+        </ul>
+
+        <h2>The trade-offs I accepted</h2>
+        <table>
+          <thead><tr><th>Chose</th><th>Over</th><th>Cost</th></tr></thead>
+          <tbody>
+            <tr><td>Per-worker state</td><td>One shared, exact bucket</td><td>Phase 1 limits depend on RSS spread (the dilemma); phase 2 needs a coordinator</td></tr>
+            <tr><td>EMA</td><td>Token bucket</td><td>Approximate; one period's worth passes before the gate bites (130 ms to steady state)</td></tr>
+            <tr><td>Keyed SipHash</td><td>A cheap hash</td><td>Most of the per-packet cost</td></tr>
+            <tr><td>Share hot colliding buckets</td><td>Evict</td><td>A legitimate flow that collides with an attack is limited with it</td></tr>
+            <tr><td>Phase 2 probability</td><td>Per-worker shares</td><td>Random rather than tail drops; ~60k extra packets in the first second</td></tr>
+            <tr><td>Power-of-two ticks</td><td>Exact periods</td><td>60 s becomes 68.7 s (the rate is preserved)</td></tr>
+            <tr><td>COUNT as the default mode</td><td>Dropping on deploy</td><td>The source's example config only counts</td></tr>
+            <tr><td>16 MiB of buckets per worker (2<sup>20</sup>)</td><td>A small, cached table</td><td>Memory-bound on many-flow traffic; with a small table and fully random sources, the shared design was faster (94 vs 72 Mpps)</td></tr>
+            <tr><td>Coordinator in the agent</td><td>A rack service</td><td>Coordinates one host's CPUs; the network transport is designed, not built</td></tr>
+            <tr><td>IPv4, ports 0 for non-first fragments</td><td>Full coverage</td><td>IPv6 passes uncounted by rules; a fragmented flow hashes as two flows</td></tr>
+          </tbody>
+        </table>
+
+        <h2>What I'd do differently next time</h2>
+        <ol>
+          <li><strong>Decide which document is the design before writing code.</strong> The two sources disagreed on the most basic thing, shared versus per-worker state. I resolved it by reading carefully. It should have been a written decision on page one, with the losing design named as the baseline to measure against.</li>
+          <li><strong>Write the units first.</strong> "The EMA is in packets per period because one tick is a 256th of a period" is one sentence. Three of the eight findings come from its absence. Any number stored in a data plane should have its unit and its time base written next to it.</li>
+          <li><strong>Build the simulator before the data plane, with numbers in its checks.</strong> I did this, and it found the threshold dilemma, the meter period and the epoch bug for the price of a C file. What I'd add is a trace mode from day one. I bolted one on with an environment variable to find the epoch bug, and found it in a minute once it existed.</li>
+          <li><strong>Make the lab closed by construction.</strong> Blackhole the lab's subnet, turn forwarding off, and remove every <code>|| true</code> from setup scripts before sending a single packet. A lab that can leak traffic into the host will eventually do it, and here it took down an unrelated stack.</li>
+          <li><strong>Measure on real hardware for the goals that need it.</strong> The lab proves behaviour, not speed: it's generic XDP on a veth in a VM. "Under 5% added latency at line rate" needs native XDP on a multi-queue NIC with real RSS, a hardware traffic generator, and latency percentiles. My benchmark also reads the clock once per 32 packets for both designs. That's fair between them, but kinder to the shared design than the original implementation, which read it per packet.</li>
+          <li><strong>Report totals, and derive expectations from the same constants as the traffic.</strong> Both of my false alarms came from per-second rates and hard-coded thresholds. Run totals and computed expectations make a check mean the same thing on any machine.</li>
+          <li><strong>Try a hybrid before reaching for a coordinator.</strong> A coordinator could tell each worker how many workers a flow spans, and the worker could scale its local limit by that. That would fix most of the dilemma with a much smaller message: a spread count instead of drop probabilities. I'd prototype it against phase 2 in the simulator.</li>
+          <li><strong>Build the rack transport with loss and delay injected from the start.</strong> The coordinator's epoch, TTL and hysteresis already allow for delay. What isn't tested is what happens when reports are lost or late across a real network.</li>
+        </ol>
+
+        <h2>The short version</h2>
+        <p>Rate limit the flow the attacker actually is, not the one the NIC computed: a second hash, chosen by the operator, separate from RSS. Keep the state per worker, because a shared cache line is a bottleneck you build in. Count admitted packets, so the gate limits instead of blocking and COUNT predicts DROP. Accept that a per-worker limit means something different for every flow shape. Use it where the gap between legitimate and attack rates is wide, and add a coordinator that sees the whole flow where it isn't. Write down the units. And put a number in every check, because "it limits something" passed the simulator while 31% of the flood got through.</p>
+        <p>The code, the simulator and the lab are in a private repo for now; the numbers above are all reproducible with <code>make test</code>, <code>make bench</code> and <code>make up &amp;&amp; make demo</code>.</p>
+      </div>
+    </article>
+  </main>
+
+  <footer class="bottom">
+    <a href="../blog.html">All posts</a>
+    <a href="https://oroghenee.substack.com/" target="_blank" rel="noopener">Subscribe on Substack</a>
+  </footer>
+</body>
+</html>

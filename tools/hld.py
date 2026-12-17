@@ -270,9 +270,37 @@ def bridge():
     return d, "High-level design. The existing path is untouched: the monitor's third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it."
 
 
+def flowgate():
+    d = D("flowgate", "High-level design: Flow Gating",
+          "Packets from one source with random source ports reach the scrubber. The NIC's RSS spreads them over CPUs by the full 5-tuple; each CPU is a worker running the same XDP program: a first-match ACL, then for FLOW_GATE rules a SipHash over only the selected fields (here source and destination IP) into the worker's own bucket array, an EMA per flow. Under the limit the packet passes; over it, DROP mode drops it. The operator PUTs a JSON config to the agent, which writes rules into an unused slot and flips it. In phase 2 workers report heavy flows over a ring buffer and the agent's coordinator writes back a drop probability per flow. Prometheus and Grafana read the agent's metrics.",
+          760, 430)
+    d.node("src", 16, 150, 130, 72, "attack\n1 source IP\n40,000 ports", "ext")
+    d.node("rss", 178, 150, 120, 72, "NIC RSS\nToeplitz over\nthe 5-tuple", "hook")
+    d.group(330, 14, 250, 286, "each CPU = one worker (XDP)")
+    d.node("acl", 350, 44, 210, 50, "ACL, first match\nFLOW_GATE, ALLOW", "hook")
+    d.node("hash", 350, 124, 210, 50, "flow hash\nSipHash(SIP, DIP)", "hook")
+    d.node("bk", 350, 204, 210, 72, "own bucket array\nEMA per flow\nno atomics", "store")
+    d.node("pass", 614, 196, 130, 40, "pass", "ext")
+    d.node("drop", 614, 248, 130, 40, "XDP_DROP", "ext")
+    d.node("op", 16, 348, 130, 60, "operator\nJSON config", "ext")
+    d.node("agent", 350, 344, 210, 68, "flowgate-agent\nrule slots · generations\ncoordinator (phase 2)")
+    d.node("prom", 614, 352, 130, 52, "Prometheus\nGrafana", "ext")
+    d.edge("src.r", "rss.l")
+    d.edge("rss.r", "acl.l", "per CPU", via=[(314, 186), (314, 69)], lpos=(314, 128))
+    d.edge("acl.b", "hash.t")
+    d.edge("hash.b", "bk.t")
+    d.edge("bk.r3", "pass.l", "under", via=[(587, 226), (587, 216)], lpos=(587, 204))
+    d.edge("bk.r7", "drop.l", "over", via=[(587, 254), (587, 268)], lpos=(587, 282))
+    d.edge("op.r", "agent.l", "PUT /config")
+    d.edge("bk.b3", "agent.t3", "reports")
+    d.edge("agent.t7", "bk.b7", "rules, drop p")
+    d.edge("agent.r", "prom.l", "/metrics")
+    return d, "High-level design. RSS still spreads the attack over every CPU; the second hash, over only the fields the rule picks, puts it back into one flow on each of them. Each CPU keeps its own buckets, so no packet touches another CPU's state."
+
+
 POSTS = {"container-firewall": firewall, "mini-edge": edge, "gatebot-lite": gatebot,
          "connecting-to-cloudflare": cloudflare, "kernel-to-clickhouse": netlab,
-         "scrubber-metrics-bridge": bridge}
+         "scrubber-metrics-bridge": bridge, "flow-gating": flowgate}
 
 LEGEND = ('<span class="hld-key"><i class="k-box"></i>service</span>'
           '<span class="hld-key"><i class="k-store"></i>data store</span>'
