@@ -108,7 +108,7 @@
           <li>the <strong>shield queue</strong>, read by a separate shield consumer that the migration doesn't touch.</li>
         </ul>
         <p>The existing pipeline takes it from there. A forwarder reads the mit-region queue and sends each message to the region that owns each mitigation, writes them into a Kinesis stream with one shard per mitigation, aggregates each shard into 1-minute windows, stores one blob per mitigation per minute, and notifies the consumers. The most important consumer is a rate-splitting algorithm that decides how much traffic each edge location may pass.</p>
-        <p>It works. It also has four problems that get worse exactly when they matter:</p>
+        <p>It works. It also has 3 problems that get worse exactly when they matter:</p>
         <ul>
           <li><strong>A throughput ceiling per mitigation.</strong> One Kinesis shard per mitigation means one shard's write limit (1 MB or 1,000 records per second) per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
           <li><strong>No correlation.</strong> During an incident, operators look at mitigation metrics in one tool and netflow in another and line them up by hand.</li>
