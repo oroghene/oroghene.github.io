@@ -34,68 +34,68 @@
         <figure class="hld">
 <svg viewBox="0 0 760 380" role="img" aria-labelledby="hld-bridge-t hld-bridge-d" xmlns="http://www.w3.org/2000/svg">
 <title id="hld-bridge-t">High-level design: scrubber metrics bridge</title><desc id="hld-bridge-d">The monitor on each scrubbing host writes each message to two existing queues: the mit-region queue, where a forwarder feeds the aggregation pipeline (a Kinesis stream with one shard per mitigation, aggregated into 1-minute blobs), and the shield queue, read by a separate shield consumer. A third copy goes to the bridge queue. The bridge publishes typed records to five Kafka topics and deletes each message only after every record is acknowledged; failed messages return after the visibility timeout and go to a dead-letter queue after five receives. ClickHouse ingests the topics into deduplicating tables, and Grafana joins them with netflow.</desc>
-<defs><marker id="hld-bridge-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"/></marker></defs>
-<path class="edge" d="M140,135 L188,135 L188,35 L220,35" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M140,150 L188,150 L188,107 L220,107" marker-end="url(#hld-bridge-a)"/>
-<path class="edge dash" d="M140,181 L188,181 L188,228 L220,228" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,35 L400,35" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,107 L400,107" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M550,107 L590,107" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M352,228 L400,228" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M286,256 L286,312" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M550,228 L590,228" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M670,264 L670,300" marker-end="url(#hld-bridge-a)"/>
-<path class="edge" d="M590,332 L550,332" marker-end="url(#hld-bridge-a)"/>
-<rect class="node hook" x="16" y="120" width="124" height="76" rx="6"/>
+<defs><marker id="hld-bridge-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="ah" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<path class="edge" d="M140,135 L188,135 L188,35 L220,35" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M140,150 L188,150 L188,107 L220,107" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge dash" d="M140,181 L188,181 L188,228 L220,228" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M352,35 L400,35" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M352,107 L400,107" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M550,107 L590,107" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M352,228 L400,228" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M286,256 L286,312" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M550,228 L590,228" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M670,264 L670,300" marker-end="url(#hld-bridge-a)"></path>
+<path class="edge" d="M590,332 L550,332" marker-end="url(#hld-bridge-a)"></path>
+<rect class="node hook" x="16" y="120" width="124" height="76" rx="6"></rect>
 <text x="78" y="146" text-anchor="middle">monitor</text>
 <text class="sub" x="78" y="162" text-anchor="middle">per host</text>
 <text class="sub" x="78" y="178" text-anchor="middle">every 15 s</text>
-<path class="node store" d="M220,17 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v36 a66.0,5 0 0 0 132,0 v-36"/>
+<path class="node store" d="M220,17 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v36 a66.0,5 0 0 0 132,0 v-36"></path>
 <text x="286" y="42" text-anchor="middle">shield queue</text>
-<rect class="node ext" x="400" y="10" width="150" height="50" rx="6"/>
+<rect class="node ext" x="400" y="10" width="150" height="50" rx="6"></rect>
 <text x="475" y="31" text-anchor="middle">shield consumer</text>
 <text class="sub" x="475" y="47" text-anchor="middle">not touched</text>
-<path class="node store" d="M220,87 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v40 a66.0,5 0 0 0 132,0 v-40"/>
+<path class="node store" d="M220,87 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v40 a66.0,5 0 0 0 132,0 v-40"></path>
 <text x="286" y="106" text-anchor="middle">mit-region</text>
 <text class="sub" x="286" y="122" text-anchor="middle">queue</text>
-<rect class="node ext" x="400" y="79" width="150" height="56" rx="6"/>
+<rect class="node ext" x="400" y="79" width="150" height="56" rx="6"></rect>
 <text x="475" y="103" text-anchor="middle">forwarder</text>
 <text class="sub" x="475" y="119" text-anchor="middle">to owning region</text>
-<rect class="node ext" x="590" y="67" width="160" height="80" rx="6"/>
+<rect class="node ext" x="590" y="67" width="160" height="80" rx="6"></rect>
 <text x="670" y="87" text-anchor="middle">aggregation pipeline</text>
 <text class="sub" x="670" y="103" text-anchor="middle">Kinesis: 1 shard</text>
 <text class="sub" x="670" y="119" text-anchor="middle">per mitigation</text>
 <text class="sub" x="670" y="135" text-anchor="middle">1-minute blobs</text>
-<path class="node store" d="M220,205 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v46 a66.0,5 0 0 0 132,0 v-46"/>
+<path class="node store" d="M220,205 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v46 a66.0,5 0 0 0 132,0 v-46"></path>
 <text x="286" y="227" text-anchor="middle">bridge queue</text>
 <text class="sub" x="286" y="243" text-anchor="middle">retry after 30 s</text>
-<path class="node store" d="M220,317 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v34 a66.0,5 0 0 0 132,0 v-34"/>
+<path class="node store" d="M220,317 a66.0,5 0 0 0 132,0 a66.0,5 0 0 0 -132,0 v34 a66.0,5 0 0 0 132,0 v-34"></path>
 <text x="286" y="341" text-anchor="middle">DLQ</text>
-<rect class="node box" x="400" y="192" width="150" height="72" rx="6"/>
+<rect class="node box" x="400" y="192" width="150" height="72" rx="6"></rect>
 <text x="475" y="216" text-anchor="middle">bridge (Go)</text>
 <text class="sub" x="475" y="232" text-anchor="middle">decode · classify</text>
 <text class="sub" x="475" y="248" text-anchor="middle">publish, then ack</text>
-<path class="node store" d="M590,197 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v62 a80.0,5 0 0 0 160,0 v-62"/>
+<path class="node store" d="M590,197 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v62 a80.0,5 0 0 0 160,0 v-62"></path>
 <text x="670" y="227" text-anchor="middle">Kafka</text>
 <text class="sub" x="670" y="243" text-anchor="middle">5 protobuf topics</text>
-<path class="node store" d="M590,305 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v54 a80.0,5 0 0 0 160,0 v-54"/>
+<path class="node store" d="M590,305 a80.0,5 0 0 0 160,0 a80.0,5 0 0 0 -160,0 v54 a80.0,5 0 0 0 160,0 v-54"></path>
 <text x="670" y="331" text-anchor="middle">ClickHouse</text>
 <text class="sub" x="670" y="347" text-anchor="middle">dedup tables</text>
-<rect class="node ext" x="400" y="304" width="150" height="56" rx="6"/>
+<rect class="node ext" x="400" y="304" width="150" height="56" rx="6"></rect>
 <text x="475" y="328" text-anchor="middle">Grafana</text>
 <text class="sub" x="475" y="344" text-anchor="middle">+ netflow join</text>
-<rect class="lblbg" x="162" y="63" width="52" height="13" rx="3"/>
+<rect class="lblbg" x="162" y="63" width="52" height="13" rx="3"></rect>
 <text class="lbl" x="188" y="73" text-anchor="middle">awaited</text>
-<rect class="lblbg" x="168" y="196" width="40" height="13" rx="3"/>
+<rect class="lblbg" x="168" y="196" width="40" height="13" rx="3"></rect>
 <text class="lbl" x="188" y="206" text-anchor="middle">async</text>
-<rect class="lblbg" x="359" y="219" width="33" height="13" rx="3"/>
+<rect class="lblbg" x="359" y="219" width="33" height="13" rx="3"></rect>
 <text class="lbl" x="376" y="229" text-anchor="middle">poll</text>
-<rect class="lblbg" x="228" y="275" width="115" height="13" rx="3"/>
+<rect class="lblbg" x="228" y="275" width="115" height="13" rx="3"></rect>
 <text class="lbl" x="286" y="285" text-anchor="middle">5 failed receives</text>
-<rect class="lblbg" x="628" y="273" width="84" height="13" rx="3"/>
+<rect class="lblbg" x="628" y="273" width="84" height="13" rx="3"></rect>
 <text class="lbl" x="670" y="283" text-anchor="middle">Kafka engine</text>
 </svg>
-<figcaption>High-level design. The existing path is untouched: the monitor&#x27;s third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it.<span class="hld-legend"><span class="hld-key"><i class="k-box"></i>service</span><span class="hld-key"><i class="k-store"></i>data store</span><span class="hld-key"><i class="k-hook"></i>kernel / enforcement</span><span class="hld-key"><i class="k-ext"></i>outside the system</span></span></figcaption>
+<figcaption>High-level design. The existing path is untouched: the monitor's third write is fire and forget, and the bridge owns its queue, so it can delete a message only after Kafka has every record from it.<span class="hld-legend"><span class="hld-key"><em class="k-box"></em>service</span><span class="hld-key"><em class="k-store"></em>data store</span><span class="hld-key"><em class="k-hook"></em>kernel / enforcement</span><span class="hld-key"><em class="k-ext"></em>outside the system</span></span></figcaption>
 </figure>
 
         <p>This post is the long version: the starting point, the five designs I compared and why the obvious one loses, every rule the data has to obey, how delivery works without a single line of retry code, three bugs that only appeared when I killed Kafka, and the list of things I would do differently next time. Names are generic and every number comes from my local build, not from any production system.</p>
@@ -112,9 +112,7 @@
         <ul>
           <li><strong>A throughput ceiling per mitigation.</strong> One Kinesis shard per mitigation means one shard's write limit (1 MB or 1,000 records per second) per mitigation. A large attack is precisely when one mitigation produces the most data, so that is when writes get throttled and retried and the metrics arrive late.</li>
           <li><strong>No correlation.</strong> During an incident, operators look at mitigation metrics in one tool and netflow in another and line them up by hand.</li>
-          <li><strong>Latency.</strong> A 60-second window plus a grace period for late data means about 90 seconds before anyone can see a number, and more when the shards are throttled.</li>
-          <li><strong>Moving parts.</strong> Shard-allocation tables, checkpoints, blob storage, notifications and functions: five things, five ways to fail.</li>
-        </ul>
+          <li><strong>Latency.</strong> A 60-second window plus a grace period for late data means about 90 seconds before anyone can see a number, and more when the shards are throttled.</li></ul>
         <p>The target is a shared telemetry platform that already exists: Kafka for transport, ClickHouse for storage and SQL, Grafana on top. ClickHouse aggregates at query time, so there is no reason to pre-aggregate anything. Send raw per-host, per-window records and let <code>GROUP BY toStartOfMinute(...)</code> do what the 1-minute windows did.</p>
 
         <h2>Goals and non-goals</h2>
