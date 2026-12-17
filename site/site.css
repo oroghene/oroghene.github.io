@@ -145,3 +145,49 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   .posts .meta { grid-column: 1; grid-row: auto; justify-self: start; }
   .posts time { justify-self: start; }
 }
+
+/* Post extras (site/post.js): "On this page" navigation and the listen player. */
+.toc { max-width: 64ch; margin: 5vh 0 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 6px; font-size: .95rem; }
+.toc summary { cursor: pointer; color: var(--soft); }
+.toc ol { list-style: none; margin: 0; padding: 0; }
+.toc nav > ol { margin-top: 10px; }
+.toc li { margin: 0; }
+.toc li ol { padding-left: 14px; }
+.toc a { display: block; padding: 3px 0 3px 10px; border-left: 2px solid transparent; color: var(--soft); line-height: 1.35; }
+.toc li.toc-3 a { font-size: .9em; }
+.toc a:hover { color: var(--ink); }
+.toc a[aria-current] { color: var(--ink); border-left-color: var(--pass); }
+.toc-progress { height: 2px; margin: 12px 0 8px; background: var(--line); overflow: hidden; }
+.toc-progress-bar { display: block; height: 100%; background: var(--pass); transform: scaleX(0); transform-origin: left; }
+.toc-top { color: var(--soft); font-size: .9em; }
+.toc-top:hover { color: var(--ink); }
+.toc.toc-wide {
+  position: fixed; top: 132px; left: var(--gutter); z-index: 1;
+  width: calc(21vw - var(--gutter) - 28px); max-height: calc(100vh - 170px);
+  display: flex; flex-direction: column; margin: 0; padding: 0; border: 0; font-size: .86rem;
+  transition: opacity .2s;
+}
+.toc.toc-wide summary { cursor: default; list-style: none; text-transform: uppercase; letter-spacing: .08em; font-size: .78rem; }
+.toc.toc-wide summary::-webkit-details-marker { display: none; }
+.toc.toc-wide nav { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
+.toc.toc-hidden { opacity: 0; pointer-events: none; }
+.toc:not(.toc-wide) + .body { margin-top: 5vh; }
+
+.listen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 18px; color: var(--soft); font-size: .92rem; }
+.listen button, .listen select {
+  padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px;
+  background: transparent; color: var(--soft); font: inherit; cursor: pointer;
+}
+.listen button:hover, .listen select:hover { color: var(--ink); border-color: var(--ink); }
+.listen .listen-play { color: var(--ink); border-color: var(--ink); }
+.listen .listen-skip { padding: 4px 10px; }
+.listen .listen-voice { max-width: 16em; }
+.listen select option { color: #101a2b; }
+.listen-status { font-variant-numeric: tabular-nums; }
+.article .body .tts-current { background: color-mix(in srgb, var(--pass) 12%, transparent); box-shadow: -10px 0 0 color-mix(in srgb, var(--pass) 12%, transparent), 10px 0 0 color-mix(in srgb, var(--pass) 12%, transparent); border-radius: 2px; }
+@media print { .toc, .listen { display: none; } }
+/* Narrow screens: wide tables scroll in place and long inline code wraps, so the page never scrolls sideways. */
+@media (max-width: 760px) {
+  .article .body table { display: block; overflow-x: auto; }
+  .article .body :not(pre) > code { overflow-wrap: anywhere; }
+}

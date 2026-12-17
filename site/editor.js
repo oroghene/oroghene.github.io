@@ -319,7 +319,7 @@
 
   // ---------- undo, edit state ----------
   var editing = false, original = '', undo = [], redo = [], lastSnap = 0, sourceBody = null;
-  function plainBody() { var c = body.cloneNode(true); c.querySelectorAll('mark.bp-cmt').forEach(unwrap); c.normalize(); return c.innerHTML; }
+  function plainBody() { var c = body.cloneNode(true); untts(c); c.querySelectorAll('mark.bp-cmt').forEach(unwrap); c.normalize(); return c.innerHTML; }
   function snapshot() { undo.push(plainBody()); if (undo.length > 200) undo.shift(); redo = []; lastSnap = Date.now(); }
   function restore(html) { body.innerHTML = html; anchorAll(); updateBar(); }
   function change(fn, off) {
@@ -685,8 +685,11 @@ mark.bp-cmt.flash{background:color-mix(in srgb,#f5c518 75%,transparent)}\
     var m = src.match(/^([\s\S]*?<div class="body">)([\s\S]*)(<\/div>\s*<\/article>[\s\S]*)$/);
     return m ? { before: m[1], body: m[2], after: m[3] } : null;
   }
+  // The listen player (site/post.js) marks the block it is reading.
+  function untts(c) { c.querySelectorAll('.tts-current').forEach(function (e) { e.classList.remove('tts-current'); if (!e.className) e.removeAttribute('class'); }); }
   function cleanBody() {
     var c = body.cloneNode(true);
+    untts(c);
     c.querySelectorAll('mark.bp-cmt').forEach(unwrap);
     c.querySelectorAll('[contenteditable],[spellcheck]').forEach(function (e) { e.removeAttribute('contenteditable'); e.removeAttribute('spellcheck'); });
     c.querySelectorAll('b').forEach(function (e) { rename(e, 'strong'); });
